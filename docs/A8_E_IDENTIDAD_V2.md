@@ -65,3 +65,17 @@ Exige cambiar `solicitud.schema.json` en Monitor (el esquema es `additionalPrope
 - Probado en Linux (CI local de la nube) con Chromium sin ventana; no en Windows físico ni con portales reales.
 
 Pruebas: `tests/test_a8_identidad_v2.py` (incluye el repro de E11 en `tests/repro/`).
+
+## Incidencia de la demo física: EXP-11001 («Persona Ficticia Demo 1» → «Persona Fictic»)
+
+- El portal propio no trunca: no tiene `maxlength` ni JavaScript que lo haga (diagnóstico del hilo de la MSI; allí
+  salió completo 4 de 4).
+- La causa reproducida es que el foco sale del campo a mitad del tecleo. `SequentialTyper.type_text` solo comprobaba
+  el foco una vez, tras el clic, y seguía pulsando teclas a ciegas, que iban a otro elemento. Con el foco movido a los
+  14 caracteres sale exactamente «Persona Fictic». Que en la demo lo moviera un clic de la persona es una
+  **inferencia**, no está demostrado.
+- Corrección: antes de **cada** tecla se comprueba que el foco sigue en el campo. Si se pierde, se para (no se pulsa
+  ninguna tecla más), se vacía el campo y se reescribe **una** vez. Si vuelve a perderse, se detiene con «La página
+  perdió el foco mientras se escribía; no toque la ventana durante el relleno». La verificación posterior y el
+  bloqueo del envío no cambian.
+- Regresión: `tests/test_foco_perdido.py`, que reproduce el fallo en `b9488d4` y pasa con la corrección.

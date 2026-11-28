@@ -92,6 +92,7 @@ class SequentialTyper:
         self._cdp = None
         self._cdp_failed = False
         self.last_insert_text_fallbacks = 0
+        self.reintentos_por_foco = 0
 
     def _cdp_session(self):
         if self._cdp is None and not self._cdp_failed:
@@ -127,10 +128,29 @@ class SequentialTyper:
         return self.page.locator(f.selector).first
 
     def type_text(self, f: FieldDescriptor, value: str) -> int:
-        """Escribe `value` tecla a tecla. Devuelve el nº de caracteres enviados."""
+        """Escribe `value` tecla a tecla. Devuelve el nº de caracteres enviados.
+
+        Antes de CADA tecla se comprueba que el foco sigue en el campo: si la persona pulsa en la ventana (o la página
+        mueve el foco) a mitad del tecleo, las teclas siguientes irían a otro sitio y el campo quedaría cortado
+        (incidencia EXP-11001: «Persona Ficticia Demo 1» → «Persona Fictic»). Si se pierde, se para, se vacía el
+        campo y se reescribe UNA vez; si vuelve a perderse, se detiene con un mensaje para la persona."""
         loc = self.locator(f)
         if f.tag != "textarea":
             value = re.sub(r"[\r\n]+", " ", value)
+        self.last_insert_text_fallbacks = 0
+        self.reintentos_por_foco = 0
+        for intento in range(2):
+            self._enfocar(loc)
+            if self._escribir_con_foco(loc, value):
+                # Salir del campo con Tab dispara blur/change como haría una persona
+                loc.press("Tab")
+                return len(value)
+            if intento == 0:
+                self.reintentos_por_foco += 1
+                self.page.wait_for_timeout(300)
+        raise FillError("La página perdió el foco mientras se escribía; no toque la ventana durante el relleno")
+
+    def _enfocar(self, loc) -> None:
         loc.scroll_into_view_if_needed()
         loc.click()
         if not loc.evaluate("(el) => document.activeElement === el"):
@@ -143,14 +163,16 @@ class SequentialTyper:
         if loc.input_value() != "":
             loc.press("ControlOrMeta+a")
             loc.press("Backspace")
-        self.last_insert_text_fallbacks = 0
+
+    def _escribir_con_foco(self, loc, value: str) -> bool:
+        """Teclea `value`; False si el foco salió del campo antes de alguna tecla (no se pulsa esa ni las siguientes)."""
         for i, ch in enumerate(value):
+            if not loc.evaluate("(el) => document.activeElement === el"):
+                return False
             self._press_char(ch)
             if self.delay_ms and i < len(value) - 1:
                 self.page.wait_for_timeout(self.delay_ms)
-        # Salir del campo con Tab dispara blur/change como haría una persona
-        loc.press("Tab")
-        return len(value)
+        return True
 
     def set_choice(self, f: FieldDescriptor, value: str) -> tuple[str, str]:
         """Aplica select/checkbox/radio. Devuelve (método, valor_aplicado)."""
