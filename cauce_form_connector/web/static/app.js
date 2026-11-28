@@ -166,6 +166,14 @@ $("#btn-fill").addEventListener("click", async () => {
 
 const TXT_ESTADO = { confirmada: "confirmada (acuse verificado)", incierta: "resultado desconocido", en_curso: "en curso",
   no_enviada: "no enviada", rechazada: "rechazada por el portal", revisada: "revisada por un operador" };
+// A8: una «revisada» se presenta según el resultado que dejó el operador; sin resultado NO es una confirmación
+const TXT_REVISADA = { sin_determinar: "revisada: resultado sin determinar (sigue bloqueada)",
+  recibido: "revisada: el portal lo recibió", no_recibido: "revisada: el portal no lo recibió" };
+function textoEstado(o) {
+  if (o.estado === "revisada") return TXT_REVISADA[o.resultado_revision || "sin_determinar"] || TXT_ESTADO.revisada;
+  return TXT_ESTADO[o.estado] || o.estado;
+}
+function claseEstado(o) { return o.situacion === "sin_determinar" ? "sin_determinar" : o.estado; }
 
 $("#btn-enviar").addEventListener("click", async () => {
   const b = $("#btn-enviar");
@@ -175,7 +183,7 @@ $("#btn-enviar").addEventListener("click", async () => {
     const r = await postJSON("/api/submit", { phrase: $("#frase").value });
     const op = r.operacion || {};
     const kind = op.estado === "confirmada" ? "ok" : op.estado === "incierta" ? "error" : "aviso";
-    msg($("#envio-msg"), `Operación ${op.id}: ${TXT_ESTADO[op.estado] || op.estado}${op.folio ? " · folio " + op.folio : ""}. ${r.nota}`, kind);
+    msg($("#envio-msg"), `Operación ${op.id}: ${textoEstado(op)}${op.folio ? " · folio " + op.folio : ""}. ${r.nota}`, kind);
     $("#frase").value = "";
     $("#captura").innerHTML = `<img alt="Captura tras el envío" src="/api/screenshot?t=${Date.now()}">`;
   } catch (e) { msg($("#envio-msg"), e.message, "error"); }
@@ -209,14 +217,22 @@ async function refrescarEstado() {
     : ["Sesión: sin datos del motor", "neutro"];
   ind($("#ind-sesion"), fase);
   const inciertas = d.operaciones_inciertas ?? d.operaciones_abiertas;
+  const sinDeterminar = d.operaciones_sin_determinar || 0, identidades = d.identidades_por_revisar || 0;
+  // «ninguna pendiente» SOLO si no hay nada abierto, sin determinar ni identidades por aclarar (A8)
   ind($("#ind-op"), d.operacion === "in_progress" || d.operacion_viva ? ["Operación en curso", "aviso"]
-    : inciertas ? [`Resultado desconocido: ${inciertas}`, "error"] : ["Operación: ninguna pendiente", "neutro"]);
+    : inciertas ? [`Resultado desconocido: ${inciertas}`, "error"]
+    : sinDeterminar ? [`Sin resultado determinado: ${sinDeterminar}`, "error"]
+    : identidades ? [`Identidad por aclarar: ${identidades}`, "error"]
+    : d.revision_general ? ["Revisión general pendiente", "error"]
+    : d.pendientes_total === undefined ? ["Operación: sin datos", "neutro"] : ["Operación: ninguna pendiente", "neutro"]);
   $("#estado-texto").textContent = d.motor_texto + (d.etiqueta ? ` Puesto: ${d.etiqueta}.` : "") +
     (d.ultima_respuesta_s != null && d.motor === "conectado" ? ` Última respuesta hace ${Math.round(d.ultima_respuesta_s)} s.` : "");
   // Una sola alerta de revisión, con sus motivos (sin alarmas repetidas ni contradictorias)
   const motivos = [];
   if (d.revision_general) motivos.push(`El registro de operaciones necesita revisión de un operador (${d.revision_general.motivo}). No se envía nada hasta entonces.`);
   if (inciertas) motivos.push(`${inciertas} operación(es) con resultado desconocido en este puesto: compruebe el acuse o pida la revisión.`);
+  if (sinDeterminar) motivos.push(`${sinDeterminar} operación(es) revisada(s) con resultado sin determinar: siguen bloqueadas y no cuentan como confirmadas. Un operador debe dejar el resultado (recibido o no recibido).`);
+  if (identidades) motivos.push(`${identidades} expediente(s) con identidad ambigua frente a un envío anterior: no se envían hasta que un operador decida si es el mismo expediente.`);
   if (d.requiere_persona) motivos.push(`Network Engine pide revisión humana: ${TXT_MOTIVO[d.motivo] || d.motivo || "motivo no indicado"}. La resuelve un operador autorizado (centro de revisiones), no este puesto.`);
   const rv = $("#revision");
   rv.hidden = !motivos.length;
@@ -226,12 +242,19 @@ async function refrescarEstado() {
 async function refrescarOperaciones() {
   let r;
   try { r = await api("/api/operaciones?limit=10"); } catch (_) { return; }
-  if (!r.operaciones.length) { $("#operaciones").innerHTML = '<p class="ayuda">Sin operaciones todavía.</p>'; return; }
-  $("#operaciones").innerHTML = `<table><thead><tr><th>Operación</th><th>Estado</th><th>Motivo</th><th>Folio</th><th>Hora (UTC)</th><th></th></tr></thead><tbody>
-    ${r.operaciones.map((o) => `<tr><td><code>${esc(o.id)}</code></td><td><span class="estado ${esc(o.estado)}">${esc(TXT_ESTADO[o.estado] || o.estado)}</span></td>
+  const tabla = (ops) => `<table><thead><tr><th>Operación</th><th>Estado</th><th>Motivo</th><th>Folio</th><th>Hora (UTC)</th><th></th></tr></thead><tbody>
+    ${ops.map((o) => `<tr><td><code>${esc(o.id)}</code></td><td><span class="estado ${esc(claseEstado(o))}">${esc(textoEstado(o))}</span></td>
       <td><small>${esc(o.motivo || "")}</small></td><td>${esc(o.folio || "")}</td><td><small>${esc((o.actualizada || "").slice(11, 19))}</small></td>
       <td>${o.estado === "incierta" && o.verificable ? `<button class="verificar" data-op="${esc(o.id)}">Comprobar acuse</button>` : ""}</td></tr>`).join("")}
     </tbody></table>`;
+  // A8: lo «sin determinar» va con lo pendiente; nunca junto a lo confirmado
+  const pend = r.operaciones.filter((o) => (o.situacion || (o.estado === "incierta" || o.estado === "en_curso" ? "pendiente" : "cerrada")) !== "cerrada");
+  const cerr = r.operaciones.filter((o) => !pend.includes(o));
+  const acl = r.aclaraciones || [];
+  $("#operaciones-pendientes").innerHTML = (pend.length ? tabla(pend) : "") +
+    (acl.length ? `<p class="msg aviso">Identidad por aclarar (no se envía): ${acl.map((a) => `<code>${esc(a.id)}</code> frente a <code>${esc(a.previa)}</code>`).join(", ")}</p>` : "") +
+    (pend.length || acl.length || r.revision_general ? "" : '<p class="ayuda">Ninguna operación pendiente ni sin resultado determinado.</p>');
+  $("#operaciones").innerHTML = cerr.length ? tabla(cerr) : '<p class="ayuda">Sin operaciones cerradas todavía.</p>';
   document.querySelectorAll("button.verificar").forEach((b) => b.addEventListener("click", async () => {
     b.disabled = true;
     try {

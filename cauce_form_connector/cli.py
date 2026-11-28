@@ -122,13 +122,15 @@ def main(argv: list[str] | None = None) -> int:
     sop = p_op.add_subparsers(dest="accion", required=True)
     sop.add_parser("listar", help="operaciones recientes y pendientes (sin datos personales)")
     p_rv = sop.add_parser("revisar", help="dar por revisada una operación incierta (o GENERAL) tras comprobarla")
-    p_rv.add_argument("id", help="op_xxxxxxxxxxxx o GENERAL")
+    p_rv.add_argument("id", help="op_xxxxxxxxxxxx, ac_xxxxxxxxxxxx (identidad ambigua) o GENERAL")
     p_rv.add_argument("--nota", required=True, help="qué comprobó (mín. 5 caracteres; no escriba datos personales)")
     p_rv.add_argument("--confirmar", required=True, help="repita el id exacto (o GENERAL)")
     p_rv.add_argument("--por", default="operador", help="quién revisa (rol o iniciales, sin datos personales)")
-    p_rv.add_argument("--resultado", choices=("recibido", "no_recibido", "sin_determinar"),
+    p_rv.add_argument("--resultado", choices=("recibido", "no_recibido", "sin_determinar", "mismo", "distinto"),
                       help="obligatorio para una operación: recibido (sigue bloqueado), no_recibido (comprobado que no "
-                           "llegó: se podrá enviar otra vez) o sin_determinar (quita la alerta, sigue bloqueado)")
+                           "llegó: se podrá enviar otra vez) o sin_determinar (quita la alerta, sigue bloqueado). Para "
+                           "una identidad ambigua (ac_…): mismo (es el mismo expediente: sigue bloqueado) o distinto "
+                           "(comprobó que es OTRO expediente: ese intento podrá enviarse)")
     p_es = sub.add_parser("estado", help="OPERADOR: respaldar o restaurar la carpeta de estado de Forms")
     ses = p_es.add_subparsers(dest="accion", required=True)
     p_rs = ses.add_parser("respaldar", help="copia protegida y verificable de registro, clave, puesto y configuración")
@@ -364,10 +366,14 @@ def _operaciones(args: argparse.Namespace, settings: Any) -> int:
     audit = AuditLog(settings.audit_path)
     if args.accion == "listar":
         _emit({"revision_general": reg.general, "abiertas": [_publica(o) for o in reg.abiertas()],
+               "sin_determinar": [_publica(o) for o in reg.lista(10_000) if _publica(o)["situacion"] == "sin_determinar"],
+               "identidades_por_aclarar": [{k: a[k] for k in ("id", "creada", "previa")}
+                                           for a in reg.aclaraciones_pendientes()],
                "recientes": [_publica(o) for o in reg.lista(20)]})
         return 0
     if args.id != "GENERAL" and not args.resultado:
-        print("No se revisó nada: indique --resultado recibido | no_recibido | sin_determinar", file=sys.stderr)
+        print("No se revisó nada: indique --resultado recibido | no_recibido | sin_determinar "
+              "(o mismo | distinto para ac_…)", file=sys.stderr)
         return 1
     try:
         o = reg.revisar(args.id, args.nota, args.confirmar, args.por, args.resultado or "sin_determinar")

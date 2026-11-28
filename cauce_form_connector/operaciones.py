@@ -19,6 +19,10 @@ Reglas (todas con pruebas en ``tests/test_operaciones.py`` y ``tests/test_envio_
    ``revisada`` también bloquea, salvo que el operador haya dejado escrito que el portal NO lo recibió
    (``resultado = no_recibido``). Revisar sin decir el resultado (o resolver la marca en Network Engine) quita la
    alerta, pero no desbloquea el expediente.
+6b. Identidad común (v2): mismo formulario y valores normalizados (sin acentos, mayúsculas ni separadores); si la página
+   tiene un campo de expediente, su valor es la referencia estable y manda. Si no se puede asegurar si es el mismo
+   expediente (``comparar_destinos`` → ``ambiguo``), NO se envía: queda una aclaración ``ac_…`` que un operador decide
+   (``mismo`` | ``distinto``). Los registros anteriores (``d_``) se siguen comparando con su versión.
 7. Un clic observado NO es una recepción: ``envio_observado`` solo es un indicio; ``confirmada`` exige el acuse.
 8. Un envío que la PERSONA hace en la ventana (botón, tecla Intro o JavaScript de la página) queda ``incierta``.
 
@@ -40,6 +44,7 @@ import shutil
 import sys
 import threading
 import time
+import unicodedata
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -62,6 +67,8 @@ MAX_CERRADAS = 500                                    # las abiertas nunca se de
 CAMPOS = {"id", "creada", "actualizada", "estado", "motivo", "huella", "origen", "token_portal", "folio",
           "sesion_ne", "marca_ne", "revision", "aviso_en_curso", "envio_observado", "api_acuse",
           "posts_vistos", "ref_solicitud", "revision_red", "destino"}
+RESULTADOS_ACLARACION = ("mismo", "distinto")        # aclaración de identidad ambigua: lo decide un operador
+MAX_ACLARACIONES = 200
 RESULTADOS_REVISION = ("recibido", "no_recibido", "sin_determinar")
 _SOL_RE = re.compile(r"^sol_[0-9a-f]{16,32}$")
 _ID_RE = re.compile(r"^op_[0-9a-f]{12}$")
@@ -92,10 +99,13 @@ def _ahora() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-def _resumen(ops: list, general: Optional[dict], archivadas: Optional[dict] = None, clave_id: Optional[str] = None) -> str:
+def _resumen(ops: list, general: Optional[dict], archivadas: Optional[dict] = None, clave_id: Optional[str] = None,
+             aclaraciones: Optional[list] = None) -> str:
     d: dict[str, Any] = {"o": ops, "g": general}
     if archivadas:                       # solo si existen: los archivos anteriores siguen siendo válidos
         d["a"] = archivadas
+    if aclaraciones:                     # ídem: un registro sin aclaraciones conserva su resumen anterior
+        d["c"] = aclaraciones
     if clave_id:
         d["k"] = clave_id
     return hashlib.sha256(json.dumps(d, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
@@ -103,7 +113,35 @@ def _resumen(ops: list, general: Optional[dict], archivadas: Optional[dict] = No
 
 _HUELLA_RE = re.compile(r"^h_[0-9a-f]{24}$")
 # Identidad común del expediente (interfaz y preparar): formulario de destino + una huella por campo escrito
-_DESTINO_RE = re.compile(r"^d_[0-9a-f]{16}(\.[0-9a-f]{16}){1,300}$")
+# d_ = versión 1 (valores tal cual, registros anteriores); e_ = versión 2 (valores normalizados y referencia estable
+# del expediente ``.r…`` si la página tiene un campo de expediente). Las dos se aceptan al leer y se comparan cada una
+# con la identidad de su misma versión.
+_DESTINO_V1_RE = re.compile(r"^d_[0-9a-f]{16}(\.[0-9a-f]{16}){1,300}$")
+_DESTINO_V2_RE = re.compile(r"^e_[0-9a-f]{16}(\.r[0-9a-f]{16}(\.[0-9a-f]{16}){0,300}|(\.[0-9a-f]{16}){1,300})$")
+_DESTINO_RE = re.compile(_DESTINO_V1_RE.pattern + "|" + _DESTINO_V2_RE.pattern)
+_AC_RE = re.compile(r"^ac_[0-9a-f]{12}$")
+# Campo de la página que identifica al expediente (último tramo de la clave, sin acentos, en minúsculas)
+_CAMPO_REF_RE = re.compile(r"(^|_)(expediente|expte|exp|num_?exp|no_?exp)(_|$)")
+
+
+def normalizar_valor(v: Any) -> str:
+    """Forma canónica de un valor escrito para comparar expedientes entre modalidades: sin acentos, sin distinguir
+    mayúsculas y solo letras y dígitos («555 000 1111» = «5550001111», «José » = «jose», «Alta» = «alta»).
+    Conservador: dos valores distintos pueden quedar iguales (más bloqueos), nunca al revés."""
+    t = unicodedata.normalize("NFKD", str(v))
+    t = "".join(c for c in t if not unicodedata.combining(c)).casefold()
+    return "".join(c for c in t if c.isalnum())
+
+
+def es_campo_referencia(clave: Any) -> bool:
+    """¿La clave del campo en la página es la referencia del expediente (p. ej. ``tramite::expediente``)?"""
+    ultimo = str(clave).split("::")[-1]
+    return bool(_CAMPO_REF_RE.search(re.sub(r"[^a-z0-9]+", "_", normalizar_clave(ultimo))))
+
+
+def normalizar_clave(t: str) -> str:
+    t = unicodedata.normalize("NFKD", t)
+    return "".join(c for c in t if not unicodedata.combining(c)).casefold()
 _CLAVE_ID_RE = re.compile(r"^[0-9a-f]{16}$")
 
 
@@ -178,6 +216,19 @@ def _limpia(o: Any) -> Optional[dict]:
     return dict(o)
 
 
+def _aclaracion_valida(a: Any) -> bool:
+    """Aclaración de identidad ambigua: solo ids, identidades (HMAC), fechas y la decisión del operador."""
+    if not isinstance(a, dict) or set(a) - {"id", "creada", "previa", "destino", "resultado", "revision"}:
+        return False
+    if not _AC_RE.match(str(a.get("id", ""))) or not isinstance(a.get("destino"), str) \
+            or not _DESTINO_RE.match(a["destino"]):
+        return False
+    previa = str(a.get("previa", ""))
+    if not (_ID_RE.match(previa) or _DESTINO_RE.match(previa) or _HUELLA_RE.match(previa)):
+        return False
+    return a.get("resultado") in (None, *RESULTADOS_ACLARACION)
+
+
 def _partes_destino(d: Optional[str]) -> Optional[tuple[str, frozenset]]:
     if not d or not _DESTINO_RE.match(d):
         return None
@@ -186,12 +237,38 @@ def _partes_destino(d: Optional[str]) -> Optional[tuple[str, frozenset]]:
 
 
 def destinos_casan(a: Optional[str], b: Optional[str]) -> bool:
-    """Mismo expediente para el portal: mismo formulario y los campos escritos de uno están todos, con el mismo valor,
-    en el otro (uno contiene al otro). Conservador: si una modalidad escribió campos de más, sigue casando."""
+    """Mismo expediente para el portal (solo «mismo»; «ambiguo» no cuenta aquí). Ver ``comparar_destinos``."""
+    return comparar_destinos(a, b) == "mismo"
+
+
+MISMO, DISTINTO, AMBIGUO = "mismo", "distinto", "ambiguo"
+
+
+def comparar_destinos(a: Optional[str], b: Optional[str]) -> str:
+    """¿Son el mismo expediente? ``mismo`` | ``distinto`` | ``ambiguo`` (lo decide un operador, nunca se repite solo).
+
+    - Versiones distintas (d_ frente a e_) o formulario distinto: ``distinto`` (el llamador compara cada registro
+      con la identidad de SU versión).
+    - Con referencia estable en los dos (campo de expediente): igual → ``mismo``; distinta → ``distinto``, salvo que
+      el resto de lo escrito coincida (uno contiene al otro): entonces ``ambiguo`` (¿errata en el número?).
+    - Sin referencia en alguno: los campos de uno están todos, con el mismo valor, en el otro → ``mismo``; comparten
+      MÁS de la mitad de los campos del menor → ``ambiguo`` (p. ej. cada modalidad escribió un campo que la otra no);
+      si no → ``distinto``."""
     pa, pb = _partes_destino(a), _partes_destino(b)
     if not pa or not pb or pa[0] != pb[0]:
-        return False
-    return pa[1] <= pb[1] or pb[1] <= pa[1]
+        return DISTINTO
+    ra = next((c for c in pa[1] if c.startswith("r")), None)
+    rb = next((c for c in pb[1] if c.startswith("r")), None)
+    ca, cb = {c for c in pa[1] if not c.startswith("r")}, {c for c in pb[1] if not c.startswith("r")}
+    contenidos = bool(ca) and bool(cb) and (ca <= cb or cb <= ca)
+    if ra and rb:
+        if ra == rb:
+            return MISMO
+        return AMBIGUO if contenidos else DISTINTO
+    if contenidos:
+        return MISMO
+    comunes = len(ca & cb)
+    return AMBIGUO if comunes and comunes * 2 > min(len(ca), len(cb)) else DISTINTO
 
 
 VIVO = "operaciones.vivo"
@@ -251,6 +328,7 @@ class RegistroOperaciones:
         self._sha_conocido: Optional[str] = None # resumen de lo último leído o escrito por ESTE proceso
         self._profundidad = 0
         self.archivadas: dict[str, str] = {}     # huellas de confirmadas que ya salieron de la lista (nunca se borran)
+        self.aclaraciones: list[dict] = []       # identidades ambiguas: pendientes o decididas por un operador
         self._clave_persistida = False
         self.proteccion = "sin_carpeta"
         try:
@@ -317,20 +395,42 @@ class RegistroOperaciones:
         canon = json.dumps({str(k): str(v) for k, v in sorted(fila.items())}, ensure_ascii=False, sort_keys=True)
         return "h_" + hmac.new(self._clave, canon.encode("utf-8"), hashlib.sha256).hexdigest()[:24]
 
-    def destino(self, url: str, escrituras: dict[str, Any]) -> Optional[str]:
-        """Identidad COMÚN del expediente, igual en la interfaz y en ``preparar``: formulario de destino (esquema,
-        servidor, puerto y ruta, sin consulta) y, por cada campo que se escribe (clave del campo en la página → valor),
-        un HMAC con la clave local. No guarda ningún valor ni nombre de columna. None si no se escribe nada."""
+    def _formulario(self, url: str) -> str:
         from urllib.parse import urlsplit
         u = urlsplit(url or "")
         puerto = u.port or {"http": 80, "https": 443}.get(u.scheme, "")
-        f = f"{u.scheme}://{(u.hostname or '').lower()}:{puerto}{u.path or '/'}"
-        mac = lambda t: hmac.new(self._clave, t.encode("utf-8"), hashlib.sha256).hexdigest()[:16]
-        campos = sorted({mac(json.dumps(["campo", str(k), str(v)], ensure_ascii=False))
+        return f"{u.scheme}://{(u.hostname or '').lower()}:{puerto}{u.path or '/'}"
+
+    def _mac(self, t: str) -> str:
+        return hmac.new(self._clave, t.encode("utf-8"), hashlib.sha256).hexdigest()[:16]
+
+    def destino(self, url: str, escrituras: dict[str, Any]) -> Optional[str]:
+        """Identidad COMÚN del expediente (versión 2), igual en la interfaz y en ``preparar``: formulario de destino
+        (esquema, servidor, puerto y ruta, sin consulta) y, por cada campo que se escribe (clave del campo en la
+        página → valor NORMALIZADO, ver ``normalizar_valor``), un HMAC con la clave local. Si se escribe un campo de
+        expediente (``es_campo_referencia``) con un único valor, ese valor es la REFERENCIA ESTABLE (``.r…``) y manda
+        sobre el resto. No guarda ningún valor ni nombre de columna. None si no se escribe nada."""
+        vals = {str(k): normalizar_valor(v) for k, v in escrituras.items() if k and v is not None}
+        vals = {k: v for k, v in vals.items() if v}
+        if not vals:
+            return None
+        refs = {v for k, v in vals.items() if es_campo_referencia(k)}
+        ref = next(iter(refs)) if len(refs) == 1 else None       # dos campos de expediente que no coinciden: sin ref
+        campos = sorted({self._mac(json.dumps(["campo2", k, v], ensure_ascii=False)) for k, v in vals.items()
+                         if not (ref is not None and es_campo_referencia(k))})
+        partes = ["e_" + self._mac(json.dumps(["formulario", self._formulario(url)], ensure_ascii=False))]
+        if ref is not None:
+            partes.append("r" + self._mac(json.dumps(["referencia", ref], ensure_ascii=False))[:16])
+        return ".".join([*partes, *campos[:300]])
+
+    def destino_v1(self, url: str, escrituras: dict[str, Any]) -> Optional[str]:
+        """Identidad de la versión 1 (valores tal cual). Solo para comparar con registros anteriores (``d_``)."""
+        campos = sorted({self._mac(json.dumps(["campo", str(k), str(v)], ensure_ascii=False))
                          for k, v in escrituras.items() if k and v is not None and str(v) != ""})
         if not campos:
             return None
-        return ".".join(["d_" + mac(json.dumps(["formulario", f], ensure_ascii=False)), *campos[:300]])
+        return ".".join(["d_" + self._mac(json.dumps(["formulario", self._formulario(url)], ensure_ascii=False)),
+                         *campos[:300]])
 
     # ------------------------------------------------------------------ persistencia
     def _leer(self, p: Path) -> Optional[dict]:
@@ -352,9 +452,13 @@ class RegistroOperaciones:
             return None
         if k is not None and not (isinstance(k, str) and _CLAVE_ID_RE.match(k)):
             return None
-        if d.get("sha256") != _resumen(ops, g, a, k):
+        c = d.get("aclaraciones") or []
+        if not isinstance(c, list) or not all(_aclaracion_valida(x) for x in c):
+            return None
+        if d.get("sha256") != _resumen(ops, g, a, k, c):
             return None                              # editado a mano o escrito a medias: no vale
-        return {"operaciones": ops, "general": g, "sha256": d["sha256"], "archivadas": a, "clave_id": k}
+        return {"operaciones": ops, "general": g, "sha256": d["sha256"], "archivadas": a, "clave_id": k,
+                "aclaraciones": c}
 
     def _cargar(self) -> None:
         if not self.path.exists() and not self.bak.exists():
@@ -381,6 +485,7 @@ class RegistroOperaciones:
             return
         self.ops, self.general = doc["operaciones"], doc["general"]
         self.archivadas = dict(doc["archivadas"])
+        self.aclaraciones = [dict(x) for x in doc["aclaraciones"]]
         self._sha_conocido = doc["sha256"]
         cambio = False
         if doc["clave_id"] and doc["clave_id"] != self.clave_id and self.general is None:
@@ -418,9 +523,14 @@ class RegistroOperaciones:
                     if o["id"] in quitar and _bloquea(o) and _DESTINO_RE.match(o.get("destino") or ""):
                         self.archivadas[o["destino"]] = (o.get("creada") or "")[:10]
                 self.ops = [o for o in self.ops if o["id"] not in quitar]
+            pend = [a for a in self.aclaraciones if a.get("resultado") is None]
+            hechas = [a for a in self.aclaraciones if a.get("resultado") is not None]
+            self.aclaraciones = pend + hechas[-MAX_ACLARACIONES:]        # las pendientes nunca se descartan
             doc = {"esquema": ESQUEMA, "operaciones": self.ops, "general": self.general,
                    "confirmadas_archivadas": self.archivadas, "clave_id": self.clave_id,
-                   "sha256": _resumen(self.ops, self.general, self.archivadas, self.clave_id)}
+                   "sha256": _resumen(self.ops, self.general, self.archivadas, self.clave_id, self.aclaraciones)}
+            if self.aclaraciones:
+                doc["aclaraciones"] = self.aclaraciones
             self._sha_conocido = doc["sha256"]
             self.dir.mkdir(parents=True, exist_ok=True)
             tmp = self.path.with_name(f"{ARCHIVO}.{os.getpid()}.{threading.get_ident()}.tmp")
@@ -492,6 +602,7 @@ class RegistroOperaciones:
         if doc is not None and doc["sha256"] != self._sha_conocido:
             self.ops, self.general, self._sha_conocido = doc["operaciones"], doc["general"], doc["sha256"]
             self.archivadas = dict(doc["archivadas"])
+            self.aclaraciones = [dict(x) for x in doc["aclaraciones"]]
 
     # ------------------------------------------------------------------ consultas
     def get(self, oid: str) -> Optional[dict]:
@@ -519,40 +630,96 @@ class RegistroOperaciones:
             self._recargar()
             return self.general is not None or any(o["estado"] == INCIERTA for o in self.ops)
 
+    def aclaraciones_pendientes(self) -> list[dict]:
+        """Identidades ambiguas que un operador debe decidir (``operaciones revisar ac_…``)."""
+        with self._candado():
+            self._recargar()
+            return [dict(a) for a in self.aclaraciones if a.get("resultado") is None]
+
     def lista(self, limite: int = 50) -> list[dict]:
         with self._candado():
             self._recargar()
             return [dict(o) for o in self.ops[-limite:]][::-1]
 
-    def comprobar(self, huella: str, destino: Optional[str] = None) -> None:
+    def _comparar(self, guardado: Optional[str], destino: Optional[str], destino_v1: Optional[str]) -> str:
+        """Compara una identidad guardada con la del intento, cada versión con la suya (d_ ↔ v1, e_ ↔ v2)."""
+        if not guardado:
+            return DISTINTO
+        actual = destino_v1 if guardado.startswith("d_") else destino
+        return comparar_destinos(guardado, actual) if actual else DISTINTO
+
+    def _decision(self, previa: str, destino: Optional[str]) -> Optional[str]:
+        """Decisión del operador (``mismo`` | ``distinto``) para la pareja (previa, identidad del intento), o None."""
+        a = next((x for x in self.aclaraciones if x["previa"] == previa and x["destino"] == destino), None)
+        return a.get("resultado") if a else None
+
+    def _ambigua(self, previa: str, destino: str, oid: Optional[str]) -> None:
+        """Identidad ambigua frente a ``previa`` (id de operación o identidad archivada) sin decisión: queda anotada
+        una aclaración pendiente (solo HMAC e ids, una por pareja) y NO se envía."""
+        a = next((x for x in self.aclaraciones if x["previa"] == previa and x["destino"] == destino), None)
+        if a is None:
+            a = {"id": "ac_" + secrets.token_hex(6), "creada": _ahora(), "previa": previa, "destino": destino,
+                 "resultado": None, "revision": None}
+            self.aclaraciones.append(a)
+            self.eventos.append({"event": "identidad_ambigua", "codigo": a["id"]})
+            self._guardar_sin_lanzar()
+        raise OperacionBloqueada("identidad_ambigua", "No se envía: no se puede asegurar si este expediente es el mismo "
+                                 "que uno enviado antes (los datos coinciden solo en parte o difiere la referencia "
+                                 f"del expediente). Un operador debe revisarlo: cauce-forms operaciones revisar {a['id']} "
+                                 "--resultado mismo|distinto.", oid)
+
+    def comprobar(self, huella: str, destino: Optional[str] = None, destino_v1: Optional[str] = None) -> None:
         """Lanza ``OperacionBloqueada`` si NO se puede enviar este expediente ahora. Casa por la huella de la modalidad
-        (``huella``) o por la identidad común (``destino``), así un expediente enviado desde la interfaz queda
-        protegido en ``preparar`` y al revés."""
+        (``huella``) o por la identidad común (``destino``, y ``destino_v1`` para registros anteriores), así un
+        expediente enviado desde la interfaz queda protegido en ``preparar`` y al revés. Si la identidad es AMBIGUA
+        frente a algo que bloquea, no se envía y se pide la decisión de un operador (``identidad_ambigua``)."""
         with self._candado():
             self._recargar()
             if self.general is not None:
                 raise OperacionBloqueada("revision_general_pendiente",
                                          "El registro de operaciones necesita revisión de un operador "
                                          f"({self.general['motivo']}): no se envía nada hasta entonces.")
-            arch = next((h for h in self.archivadas if h == huella or (destino and destinos_casan(h, destino))), None)
-            if arch is not None:
-                raise OperacionBloqueada("expediente_confirmada", "No se envía: este expediente ya consta como recibido "
-                                         f"por el portal (archivado, {self.archivadas[arch]}).")
+            # 1) lo que es el MISMO expediente manda (aunque otra operación sea solo ambigua)
+            ambiguas: list[tuple[str, str, Optional[str]]] = []      # (previa, identidad del intento, op)
+            for h, fecha in self.archivadas.items():
+                c = MISMO if h == huella else self._comparar(h, destino, destino_v1) if _DESTINO_RE.match(h) else DISTINTO
+                if c == AMBIGUO:
+                    actual = destino_v1 if h.startswith("d_") else destino
+                    if self._decision(h, actual) == "mismo":
+                        c = MISMO
+                    elif self._decision(h, actual) is None:
+                        ambiguas.append((h, actual, None))
+                if c == MISMO:
+                    raise OperacionBloqueada("expediente_confirmada", "No se envía: este expediente ya consta como "
+                                             f"recibido por el portal (archivado, {fecha}).")
             for o in self.ops:
-                if (o.get("huella") == huella or (destino and destinos_casan(o.get("destino"), destino))) \
-                        and _bloquea(o):
-                    if o["estado"] == REVISADA:
-                        raise OperacionBloqueada("expediente_revisada", "No se envía: un operador revisó un envío "
-                                                 "anterior de este expediente sin dejar escrito que el portal no lo "
-                                                 f"recibió ({o['id']}).", o["id"])
-                    texto = {EN_CURSO: "ya hay un envío en curso de este expediente",
-                             INCIERTA: "un envío anterior de este expediente tiene resultado desconocido y debe revisarse",
-                             CONFIRMADA: "este expediente ya consta como recibido por el portal"}[o["estado"]]
-                    raise OperacionBloqueada(f"expediente_{o['estado']}", f"No se envía: {texto} ({o['id']}).", o["id"])
+                if not _bloquea(o):
+                    continue
+                c = MISMO if o.get("huella") == huella else self._comparar(o.get("destino"), destino, destino_v1)
+                if c == AMBIGUO:
+                    actual = destino_v1 if o["destino"].startswith("d_") else destino
+                    if self._decision(o["id"], actual) == "mismo":
+                        c = MISMO
+                    elif self._decision(o["id"], actual) is None:
+                        ambiguas.append((o["id"], actual, o["id"]))
+                if c != MISMO:
+                    continue
+                if o["estado"] == REVISADA:
+                    raise OperacionBloqueada("expediente_revisada", "No se envía: un operador revisó un envío "
+                                             "anterior de este expediente sin dejar escrito que el portal no lo "
+                                             f"recibió ({o['id']}).", o["id"])
+                texto = {EN_CURSO: "ya hay un envío en curso de este expediente",
+                         INCIERTA: "un envío anterior de este expediente tiene resultado desconocido y debe revisarse",
+                         CONFIRMADA: "este expediente ya consta como recibido por el portal"}[o["estado"]]
+                raise OperacionBloqueada(f"expediente_{o['estado']}", f"No se envía: {texto} ({o['id']}).", o["id"])
+            # 2) identidad ambigua sin decisión de un operador: no se envía y queda anotada para revisarla
+            if ambiguas:
+                self._ambigua(*ambiguas[0])
 
     # ------------------------------------------------------------------ transiciones
     def iniciar(self, huella: str, origen: str, token_portal: Optional[str], sesion_ne: Optional[str],
-                api_acuse: Optional[str] = None, destino: Optional[str] = None) -> dict:
+                api_acuse: Optional[str] = None, destino: Optional[str] = None,
+                destino_v1: Optional[str] = None) -> dict:
         """Crea la operación ``en_curso`` y la guarda en disco. Lanza OSError si no puede (entonces NO se envía)."""
         if not self._clave_persistida:
             raise OSError("huella.key no se pudo guardar: la protección contra duplicados no sobreviviría a un reinicio")
@@ -566,7 +733,7 @@ class RegistroOperaciones:
                                          "con el mismo registro de operaciones. Ciérrela y vuelva a intentarlo.")
         with self._candado():
             self._recargar()
-            self.comprobar(huella, destino)
+            self.comprobar(huella, destino, destino_v1)
             o = {"id": "op_" + secrets.token_hex(6), "creada": _ahora(), "actualizada": _ahora(), "estado": EN_CURSO,
                  "motivo": None, "huella": huella, "origen": str(origen)[:200],
                  "token_portal": token_portal if token_portal and _TOKEN_RE.match(token_portal) else None,
@@ -694,8 +861,11 @@ class RegistroOperaciones:
         ``sin_determinar`` se puede volver a revisar para dejar el resultado."""
         if not isinstance(nota, str) or len(nota.strip()) < 5:
             raise ValueError("Escriba qué revisó (nota de al menos 5 caracteres).")
-        if resultado not in RESULTADOS_REVISION:
-            raise ValueError("resultado: recibido | no_recibido | sin_determinar")
+        if resultado not in RESULTADOS_REVISION + RESULTADOS_ACLARACION:
+            raise ValueError("resultado: recibido | no_recibido | sin_determinar (o mismo | distinto para ac_…)")
+        if (resultado in RESULTADOS_ACLARACION) != str(oid).startswith("ac_"):
+            raise ValueError("Una aclaración de identidad (ac_…) se revisa con --resultado mismo | distinto; "
+                             "una operación, con recibido | no_recibido | sin_determinar.")
         with self._candado():
             self._recargar()
             if oid == "GENERAL":
@@ -706,6 +876,8 @@ class RegistroOperaciones:
                 self.general = None
                 self._guardar()
                 return {"id": "GENERAL", "estado": REVISADA}
+            if oid.startswith("ac_"):
+                return self._aclarar(oid, nota, confirmar, por, resultado)
             o = next((x for x in self.ops if x["id"] == oid), None)
             if o is None:
                 raise LookupError("Operación inexistente.")
@@ -720,6 +892,22 @@ class RegistroOperaciones:
                                "resultado": resultado})
             self._guardar()
             return dict(o)
+
+    def _aclarar(self, aid: str, nota: str, confirmar: str, por: str, resultado: str) -> dict:
+        """El operador decide una identidad ambigua: ``mismo`` (sigue bloqueado como ese expediente) o ``distinto``
+        (comprobó que es OTRO expediente: ese intento, y solo ese, podrá enviarse). Una decisión no se cambia."""
+        a = next((x for x in self.aclaraciones if x["id"] == aid), None)
+        if a is None:
+            raise LookupError("Aclaración inexistente.")
+        if a.get("resultado") is not None:
+            raise ValueError(f"La aclaración ya está decidida ({a['resultado']}).")
+        if confirmar != aid:
+            raise ValueError(f"Para confirmar escriba exactamente: {aid}")
+        a.update(resultado=resultado, revision={"por": str(por)[:40], "nota": redact(nota.strip())[:300],
+                                                 "en": _ahora()})
+        self._guardar()
+        return {"id": aid, "estado": "aclarada", "resultado": resultado, "previa": a["previa"]
+                if _ID_RE.match(a["previa"]) else "archivada"}
 
     def marcar_general(self, motivo: str) -> None:
         """Bloquea TODO envío hasta que un operador lo revise (``operaciones revisar GENERAL``). Lanza OSError."""

@@ -21,7 +21,7 @@
       <span id="ind-motor" class="ind neutro" title="Network Engine">Network Engine: …</span>
       <span id="ind-red" class="ind neutro" title="Conectividad según Network Engine">Conectividad: …</span>
       <span id="ind-sesion" class="ind neutro" title="Sesión de navegador en Network Engine">Sesión: …</span>
-      <span id="ind-op" class="ind neutro" title="Operación confirmada por la persona">Operación: ninguna</span>
+      <span id="ind-op" class="ind neutro" title="Operaciones de este puesto pendientes o sin resultado determinado">Operación: sin datos</span>
     </div>
     <p id="estado-texto" class="ayuda"></p>
     <div id="revision" class="revision" role="alert" hidden></div>
@@ -109,9 +109,13 @@
       <button id="btn-enviar" class="peligro">Confirmo el envío</button>
     </div>
     <div id="envio-msg" class="msg" role="status"></div>
-    <h3>Operaciones confirmadas</h3>
+    <h3>Operaciones de este puesto</h3>
     <p class="ayuda">«Confirmada» solo con el acuse verificado del portal propio de laboratorio. Un clic o un envío
-      observado no es una recepción. Lo «incierto» no se reenvía: compruebe el acuse o pida la revisión a un operador.</p>
+      observado no es una recepción. Lo «incierto» y lo «revisado sin resultado» no se reenvía ni cuenta como
+      confirmado: compruebe el acuse o pida a un operador que deje el resultado.</p>
+    <h4>Pendientes o sin resultado determinado</h4>
+    <div id="operaciones-pendientes"><p class="ayuda">Sin datos todavía.</p></div>
+    <h4>Cerradas</h4>
     <div id="operaciones"><p class="ayuda">Sin operaciones todavía.</p></div>
     <button id="btn-cerrar">Terminar: cerrar navegador y borrar datos de la memoria</button>
     <div id="cerrar-msg" class="msg" role="status"></div>

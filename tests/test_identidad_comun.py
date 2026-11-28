@@ -61,7 +61,14 @@ def test_bloquea_por_destino_aunque_la_huella_de_la_modalidad_sea_otra(tmp_path)
     with pytest.raises(OperacionBloqueada) as e:
         reg.comprobar("h_" + "2" * 24, d)                                      # huella de preparar, misma identidad
     assert e.value.codigo == "expediente_confirmada"
-    reg.comprobar("h_" + "2" * 24, reg.destino(URL, {**ESCRITO, "tramite::expediente": "EXP-0702"}))  # otro: pasa
+    # otro número de expediente con TODO lo demás igual: ambiguo (¿errata?) → revisión, no se repite solo
+    with pytest.raises(OperacionBloqueada) as e:
+        reg.comprobar("h_" + "2" * 24, reg.destino(URL, {**ESCRITO, "tramite::expediente": "EXP-0702"}))
+    assert e.value.codigo == "identidad_ambigua"
+    # otro expediente de verdad (otra referencia y otros datos): pasa
+    reg.comprobar("h_" + "2" * 24, reg.destino(URL, {**ESCRITO, "tramite::expediente": "EXP-0702",
+                                                     "tramite::nombre": "Persona Ficticia 702",
+                                                     "tramite::correo": "ficticia702@example.test"}))
     reg.registrar_envio_humano("h_" + "3" * 24, "lab", destino=reg.destino(URL, {"tramite::expediente": "EXP-0703"}))
     with pytest.raises(OperacionBloqueada) as e:
         reg.comprobar("h_" + "4" * 24, reg.destino(URL, {**ESCRITO, "tramite::expediente": "EXP-0703"}))

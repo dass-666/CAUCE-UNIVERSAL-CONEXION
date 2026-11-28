@@ -20,7 +20,7 @@ from ..audit import AuditLog
 from ..config_store import ProfileStore
 from ..data_adapter import DataError, columns_of, load_data
 from ..engine import fill_form
-from ..envio import _publica, enviar_protegido, verificar_operacion
+from ..envio import _publica, enviar_protegido, situacion, verificar_operacion
 from ..html_analyzer import analyze_html
 from ..matcher import apply_manual, match_fields
 from ..models import AnalysisResult, Mapping
@@ -80,6 +80,7 @@ class Workspace:
         self.proposals: list[Mapping] = []
         self.fila_rellenada: Optional[int] = None   # fila del último relleno (para la huella del expediente)
         self.destino_rellenado: Optional[str] = None  # identidad común de ese relleno (formulario + campos escritos)
+        self.destino_v1_rellenado: Optional[str] = None  # la misma, versión 1 (para registros anteriores)
         self.lock = threading.Lock()
         # Bloque C: registro durable de operaciones confirmadas (antes del clic, en disco)
         self.registro = RegistroOperaciones(settings.data_dir, dueno=True)
@@ -199,11 +200,17 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     def diagnostico() -> dict[str, Any]:
         e = ws.diag.estado()
         abiertas = ws.registro.abiertas()
+        # A8: una «revisada» sin resultado sigue bloqueando y NO es una confirmación: cuenta como pendiente
+        sin_determinar = sum(1 for o in ws.registro.lista(10_000) if situacion(o) == "sin_determinar")
+        aclaraciones = len(ws.registro.aclaraciones_pendientes())
         e.update({"configurado": ws.diag_info["configurado"], "proteccion_credencial": ws.diag_info["proteccion_credencial"],
                   "operaciones_abiertas": len(abiertas),
                   # la operación viva NO es un resultado desconocido (antes la alerta la contaba como tal)
                   "operaciones_inciertas": sum(1 for o in abiertas if o["estado"] == "incierta"),
                   "operacion_viva": any(o["estado"] == "en_curso" for o in abiertas),
+                  "operaciones_sin_determinar": sin_determinar,
+                  "identidades_por_revisar": aclaraciones,
+                  "pendientes_total": len(abiertas) + sin_determinar + aclaraciones,
                   "revision_general": ws.registro.general,
                   "registro": ws.registro.estado_carga,
                   "envio_bloqueado": ws.registro.general is not None})
@@ -211,8 +218,15 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
 
     @app.get("/api/operaciones")
     def operaciones(limit: int = 20) -> dict[str, Any]:
-        return {"operaciones": [_publica(o) for o in ws.registro.lista(max(1, min(limit, 200)))],
-                "revision_general": ws.registro.general}
+        recientes = [_publica(o) for o in ws.registro.lista(max(1, min(limit, 200)))]
+        ids = {o["id"] for o in recientes}
+        # A8: lo pendiente o sin determinar se muestra SIEMPRE, aunque quede fuera de las recientes
+        pendientes = [o for o in (_publica(x) for x in ws.registro.lista(10_000))
+                      if o["situacion"] != "cerrada" and o["id"] not in ids]
+        return {"operaciones": pendientes + recientes, "revision_general": ws.registro.general,
+                "aclaraciones": [{"id": a["id"], "creada": a["creada"],
+                                  "previa": a["previa"] if a["previa"].startswith("op_") else "archivada"}
+                                 for a in ws.registro.aclaraciones_pendientes()]}
 
     @app.post("/api/operaciones/{oid}/verificar")
     def verificar(oid: str) -> dict[str, Any]:
@@ -337,9 +351,10 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
             report, url_rellenada = ws.worker.run(job)
             ws.fila_rellenada = body.row_index
             # identidad común del expediente (la misma que calcula `preparar`): formulario + campo → valor escrito
-            ws.destino_rellenado = ws.registro.destino(url_rellenada, {
-                r.field_key: row.get(mapa.get(r.field_key) or "", "")
-                for r in report.results if r.method != "omitido" and mapa.get(r.field_key)})
+            escrito = {r.field_key: row.get(mapa.get(r.field_key) or "", "")
+                       for r in report.results if r.method != "omitido" and mapa.get(r.field_key)}
+            ws.destino_rellenado = ws.registro.destino(url_rellenada, escrito)
+            ws.destino_v1_rellenado = ws.registro.destino_v1(url_rellenada, escrito)
         return {"report": report.to_dict()}
 
     @app.post("/api/submit")
@@ -354,7 +369,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
                 raise HTTPException(403, "No hay un relleno revisado pendiente de envío (aprobación de un solo uso).")
             huella = ws.registro.huella(ws.rows[ws.fila_rellenada])
             return ws.worker.run(enviar_protegido, ws.session, body.phrase, ws.registro, huella, ws.audit, ws.diag,
-                                 destino=ws.destino_rellenado)
+                                 destino=ws.destino_rellenado, destino_v1=ws.destino_v1_rellenado)
         except OperacionBloqueada as exc:
             raise HTTPException(409, str(exc))
         except PermissionError as exc:

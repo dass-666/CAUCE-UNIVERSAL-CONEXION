@@ -410,9 +410,16 @@ def test_preparar_envio_de_la_persona_queda_en_el_registro_y_no_se_prepara_otra_
                                     fabrica_sesion=lambda *_: pytest.fail("no debía abrir el navegador"))
         assert resp2["estado"] == "detenido_intervencion_humana"
         assert resp2["errores"] == [{"codigo": "INTERVENCION_HUMANA_REQUERIDA"}]
-        # Otro expediente distinto sí se prepara
+        # Mismo expediente con UN dato distinto (¿errata corregida?): identidad ambigua → revisión, no se prepara
         from integ_helpers import VALORES
-        otros = {**VALORES, "nombre": "Otra Persona Ficticia"}
+        casi, _ = I.ejecutar(json.dumps(solicitud(info, valores={**VALORES, "nombre": "Otra Persona Ficticia"},
+                                                  espera=0)), settings=st, state_dir=tmp_path / "estado",
+                             fabrica_sesion=lambda *_: pytest.fail("no debía abrir el navegador"))
+        assert casi["estado"] == "detenido_intervencion_humana"
+        assert len(RegistroOperaciones(st.data_dir).aclaraciones_pendientes()) == 1
+        # Otro expediente distinto (otra persona ficticia) sí se prepara
+        otros = {**VALORES, "nombre": "Otra Persona Ficticia", "email": "otra.ficticia@example.com",
+                 "telefono": "5511112222"}
         resp3, _ = I.ejecutar(json.dumps(solicitud(info, valores=otros, espera=0)), settings=st,
                               state_dir=tmp_path / "estado", fabrica_sesion=fabrica_espia)
         assert resp3["estado"] == "revision_caducada"
