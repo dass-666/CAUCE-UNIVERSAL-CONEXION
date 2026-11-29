@@ -263,3 +263,35 @@ def test_al_abrir_la_pagina_se_listan_los_perfiles_guardados(puesto, portal):
         pg.wait_for_selector('#perfiles-lista input[name="perfil-elegido"][value="tramite_lab"]', timeout=15000)
         assert "aprobado" in pg.inner_text("#perfiles-lista")
         b.close()
+
+
+def test_e14_perfil_de_varias_etapas_con_campo_vacio_tardio_se_recorre_y_envia_una_vez(puesto, portal):
+    """E14: en el asistente de 3 etapas, «observaciones» (opcional) aparece en la última. El perfil aprobado la declara
+    «@vacio»: cuenta como revisada y el recorrido llega a «listo para enviar». Sin declararla, el recorrido se detiene
+    (CAMPO_NUEVO_SIN_CORRESPONDENCIA): la regla de seguridad no cambia."""
+    ws, base = puesto
+    url = portal.url + "/lab/14_asistente_etapas.html"
+    cf = {k: f"asistente::{k}" for k in ("expediente", "nombre", "correo", "telefono", "tipo")}
+    ce = {"expediente": "id_registro_previo", "nombre": "nombre", "correo": "correo", "telefono": "telefono", "tipo": "tipo_tramite"}
+    for nombre, manual in (("asistente_sin", False), ("asistente_con", True)):
+        p = _perfil(url, perfil=nombre, formulario_id="frm_" + nombre, campos_formulario=dict(cf), campos_expediente=dict(ce))
+        if manual:
+            p["campos_formulario"]["observaciones"] = "asistente::observaciones"
+            p["campos_expediente"]["observaciones"] = "@vacio"
+        assert httpx.post(base + "/api/perfiles-formulario/importar", json={"perfil": p}, timeout=T).status_code == 200
+        r = httpx.post(base + f"/api/perfiles-formulario/{nombre}/aprobar",
+                       json={"aprobado_por": "rev_lab", "confirmar": nombre}, timeout=T)
+        assert r.status_code == 200, r.text
+    def preparar(nombre, n):
+        r = httpx.post(base + "/api/expediente/preparar", json={"perfil": nombre, "expediente": _expediente(n), "delay_ms": 0,
+                                                                  "por_etapas": True}, timeout=T)
+        assert r.status_code == 200, r.text
+        return r.json()["etapas"]
+    e = preparar("asistente_sin", 7101)
+    assert e["veredicto"]["motivo"] == "CAMPO_NUEVO_SIN_CORRESPONDENCIA" and not e["lista_para_envio"]
+    e = preparar("asistente_con", 7102)
+    assert e["lista_para_envio"] and len(e["ruta"]) == 3, e["veredicto"]
+    assert portal.portal.estadisticas()["peticiones_post"] == 0                  # «Siguiente» no es un envío
+    r = httpx.post(base + "/api/submit", json={"phrase": "ENVIAR"}, timeout=T)
+    assert r.status_code == 200 and r.json()["operacion"]["estado"] == "confirmada", r.text
+    assert portal.portal.estadisticas()["recibidos"] == 1

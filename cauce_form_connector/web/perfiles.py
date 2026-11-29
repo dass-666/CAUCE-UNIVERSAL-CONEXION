@@ -166,7 +166,7 @@ def detalle(settings: Any, nombre: str) -> dict:
     return {"archivo": nombre, "perfil": cfg["perfil"], "formulario_id": cfg["formulario_id"], "nombre": cfg.get("nombre"),
             "url": cfg["url"], "campos": campos,
             "pendientes_revision": [x for x in pend.values() if x.get("nombre_logico") not in cfg["campos_formulario"]],
-            "rutas_expediente": sorted(M.ESQUEMA) + [P.MANUAL], **estado(cfg, settings)}
+            "rutas_expediente": sorted(M.ESQUEMA) + [P.MANUAL, P.VACIO], **estado(cfg, settings)}
 
 
 def importar(settings: Any, body: ImportarIn) -> dict:
@@ -200,7 +200,7 @@ def corregir(settings: Any, nombre: str, body: CorrespondenciasIn) -> dict:
     """Cambiar o quitar correspondencias. Cualquier cambio deja el perfil pendiente de (nueva) aprobación."""
     p = _ruta(settings, nombre)
     raw = json.loads(p.read_text("utf-8"))
-    rutas_ok = set(M.ESQUEMA) | {P.MANUAL}
+    rutas_ok = set(M.ESQUEMA) | {P.MANUAL, P.VACIO}
     for l, v in body.campos.items():
         if not re.fullmatch(r"[a-z][a-z0-9_]{0,39}", l) or not isinstance(v, dict):
             raise HTTPException(400, f"Nombre lógico no válido: {l}")
@@ -314,6 +314,12 @@ def preparar(ws: Any, body: PrepararIn, rellenar) -> dict:
                                              "cambios": est["cambios"]}, ensure_ascii=False))
     ws.rows = [dict(valores)]
     mapping = {cfg["campos_formulario"][l]: l for l in valores}
+    # E14: los campos que el perfil aprobado declara de captura manual o «vacío» están REVISADOS (sin dato de Monitor).
+    # Sin esto, en un formulario de varias etapas un campo así que aparece en una etapa posterior contaba como «campo
+    # nuevo que nadie revisó» y el recorrido se detenía aunque el perfil aprobado lo contemplaba.
+    for l, ruta in cfg["campos_expediente"].items():
+        if ruta in (P.MANUAL, P.VACIO) and l in cfg["campos_formulario"]:
+            mapping.setdefault(cfg["campos_formulario"][l], None)
     rep = rellenar(mapping, 0, body.delay_ms, False, por_etapas=body.por_etapas)
     if faltan:
         # Datos que el expediente no trae: la persona los completa. Sin ellos no hay envío por Forms.

@@ -29,6 +29,8 @@ _ID_PERFIL = re.compile(r"[a-z0-9_]{1,40}")
 _LOGICO = re.compile(r"[a-z][a-z0-9_]{0,39}")
 _CODIGO = re.compile(r"[A-Za-z0-9_\-]{1,40}")
 MANUAL = "@manual"            # campos_expediente: el dato lo escribe la persona en la ventana, para un solo uso
+VACIO = "@vacio"              # E14: campo REVISADO que se deja vacío (opcional y sin dato en Monitor). Si el formulario
+                              # lo marca obligatorio, Forms se detiene igualmente (NECESITA_PERSONA)
 FUENTE = "@fuente:"           # campos_expediente: "@fuente:<nombre>[:<columna>]" -> fuente de datos local configurada
 _FUENTE = re.compile(r"@fuente:([a-z0-9_]{1,40})(?::([a-z][a-z0-9_]{0,39}))?")
 # Conversión explícita AAAA-MM-DD -> formato que pide el formulario. Solo estos, y solo si el perfil lo declara.
@@ -165,6 +167,8 @@ def extraer_campos(expediente: dict, cfg: dict, manuales: Optional[dict[str, str
                 motivos[logico] = motivo
             else:
                 valores[logico] = v
+            continue
+        if ruta == VACIO:
             continue
         if ruta == MANUAL:
             v = str(manuales.get(logico) or "").strip()
