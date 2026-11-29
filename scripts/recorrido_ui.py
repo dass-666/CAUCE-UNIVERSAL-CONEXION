@@ -95,16 +95,17 @@ def main() -> int:
                 else:
                     paso(7, "Campos dinámicos aparecen y se rellenan",
                          "apareció al rellenar" in texto and "Tostadores Ficticios" in texto)
-            eventos = [e["event"] for e in httpx.get(base + "/api/audit").json()]
+            testigo = {"X-Cauce-Sesion": sesion}    # la API local exige el testigo de la interfaz
+            eventos = [e["event"] for e in httpx.get(base + "/api/audit", headers=testigo).json()]
             sin_envio = "human_submit" not in eventos and "Detenido antes del envío" in pg.text_content("#fill-msg")
             paso(8, "No se envía sin intervención humana", sin_envio,
                  "sin evento human_submit en auditoría; botón de envío detectado y no pulsado")
-            r = httpx.post(base + "/api/submit", json={"phrase": "no"})
+            r = httpx.post(base + "/api/submit", json={"phrase": "no"}, headers=testigo)
             paso(8, "El envío exige escribir ENVIAR", r.status_code == 403, f"HTTP {r.status_code}")
             b.close()
     finally:
         try:
-            httpx.post(base + "/api/close", json={})
+            httpx.post(base + "/api/close", json={}, headers={"X-Cauce-Sesion": sesion})
         except httpx.HTTPError:
             pass
         app.terminate()

@@ -52,7 +52,7 @@ def main(argv=None) -> int:
     with sync_playwright() as p:
         nav = p.chromium.launch(**kw)
         page = nav.new_page(viewport={"width": 1100, "height": 900}, device_scale_factor=2)
-        page.goto(lab0.fu + "/")
+        page.goto(lab0.fu + "/#sesion=" + lab0.env_forms["CAUCE_FORMS_SESION"])   # la interfaz se abre con su testigo
         capturar(page, "ne_no_configurado", desc="Forms sin credencial de Network Engine: funciona, sin diagnóstico")
         nav.close()
     lab0.detener()

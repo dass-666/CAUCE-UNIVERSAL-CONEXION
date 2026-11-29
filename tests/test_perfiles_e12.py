@@ -207,7 +207,7 @@ def test_interfaz_sin_ids_repetidos_y_mensajes_de_perfil_en_su_seccion(puesto, p
     with sync_playwright() as pw:
         b = pw.chromium.launch(executable_path=os.environ.get("CAUCE_BROWSER_PATH") or None)
         pg = b.new_page()
-        pg.goto(base + "/")
+        pg.goto(base + "/#sesion=" + __import__("os").environ["CAUCE_FORMS_SESION"])   # la interfaz se abre con su testigo, como hace `main()`
         pg.set_input_files("#perfil-archivo", str(archivo))
         pg.click("#btn-perfil-importar")
         pg.wait_for_function("document.querySelector('#paso-perfil .msg').textContent.length > 0", timeout=30000)
@@ -259,7 +259,7 @@ def test_al_abrir_la_pagina_se_listan_los_perfiles_guardados(puesto, portal):
     with sync_playwright() as pw:
         b = pw.chromium.launch(executable_path=os.environ.get("CAUCE_BROWSER_PATH") or None)
         pg = b.new_page()
-        pg.goto(base + "/")
+        pg.goto(base + "/#sesion=" + __import__("os").environ["CAUCE_FORMS_SESION"])   # la interfaz se abre con su testigo, como hace `main()`
         pg.wait_for_selector('#perfiles-lista input[name="perfil-elegido"][value="tramite_lab"]', timeout=15000)
         assert "aprobado" in pg.inner_text("#perfiles-lista")
         b.close()

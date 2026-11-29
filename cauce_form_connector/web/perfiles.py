@@ -75,12 +75,24 @@ def _cargar(settings: Any, nombre: str) -> dict:
         raise HTTPException(400, str(exc))
 
 
+def url_limpia(url: Any) -> str:
+    """La dirección del formulario sin query ni fragmento: es la que se aprueba."""
+    return str(url or "").split("#")[0].split("?")[0]
+
+
 def huella_correspondencias(cfg: dict) -> str:
-    """Huella de TODO lo que decide qué dato va a qué campo: campos del formulario, rutas del expediente, tablas de
-    equivalencias y formatos de fecha. Cambiar cualquiera (p. ej. que «correo» lea el nombre) exige aprobar de nuevo."""
-    canon = json.dumps({k: cfg.get(k) or {} for k in ("campos_formulario", "campos_expediente", "equivalencias",
-                                                       "formatos_fecha")}, ensure_ascii=False, sort_keys=True)
-    return "c_" + hashlib.sha256(canon.encode("utf-8")).hexdigest()
+    """Huella de TODO lo que decide qué dato va a qué campo Y A QUÉ PÁGINA: campos del formulario, rutas del expediente,
+    tablas de equivalencias, formatos de fecha, la URL (sin query ni fragmento) y el `formulario_id`. Cambiar cualquiera
+    (que «correo» lea el nombre, o que el perfil apunte a otra dirección) exige aprobar de nuevo.
+
+    Prefijo `c2_`: las aprobaciones anteriores (`c_`, sin URL) no coinciden y el perfil pasa a «requiere nueva
+    aprobación». Es deliberado: de esas no consta qué dirección se aprobó."""
+    datos: dict[str, Any] = {k: cfg.get(k) or {} for k in ("campos_formulario", "campos_expediente", "equivalencias",
+                                                           "formatos_fecha")}
+    datos["url"] = url_limpia(cfg.get("url"))
+    datos["formulario_id"] = str(cfg.get("formulario_id") or "")
+    canon = json.dumps(datos, ensure_ascii=False, sort_keys=True)
+    return "c2_" + hashlib.sha256(canon.encode("utf-8")).hexdigest()
 
 
 def _aprobacion_ruta(settings: Any, perfil: str) -> Path:
@@ -114,7 +126,9 @@ def estado(cfg: dict, settings: Any) -> dict:
     elif (aprobado_campos != cfg["campos_formulario"]
           or info.get("equivalencias", {}) != (cfg.get("equivalencias") or {})
           or not apr or apr.get("perfil_sha256") != info["perfil_sha256"]
-          or apr.get("huella") != huella_correspondencias(cfg)):
+          or apr.get("huella") != huella_correspondencias(cfg)
+          # la dirección y el formulario aprobados deben ser los del archivo (un reemplazo que solo cambia la URL)
+          or apr.get("url") != url_limpia(cfg.get("url")) or apr.get("formulario_id") != cfg.get("formulario_id")):
         e = "requiere_nueva_aprobacion"
     else:
         e = "aprobado"
@@ -231,7 +245,8 @@ def aprobar(settings: Any, nombre: str, body: AprobarIn) -> dict:
         raise HTTPException(409, f"No se aprueba: {exc}")
     _aprobacion_ruta(settings, cfg["perfil"]).write_text(json.dumps(
         {"huella": huella_correspondencias(cfg), "perfil_sha256": info["perfil_sha256"],
-         "aprobado_por": body.aprobado_por}, ensure_ascii=False), "utf-8")
+         "aprobado_por": body.aprobado_por, "url": url_limpia(cfg["url"]), "url_completa": cfg["url"],
+         "formulario_id": cfg["formulario_id"]}, ensure_ascii=False), "utf-8")
     raw_p = _ruta(settings, nombre)
     raw = json.loads(raw_p.read_text("utf-8"))
     if isinstance(raw.get("_borrador"), dict):
@@ -273,8 +288,13 @@ def preparar(ws: Any, body: PrepararIn, rellenar) -> dict:
         avisos.append("El perfil tiene campos de captura manual: los escribe la persona en la ventana.")
     valores, faltan = P.extraer_campos(body.expediente, cfg)
     policy = UrlPolicy.load(settings.allowed_hosts_file)
+    # Se abre la dirección APROBADA (la que quedó en el registro de aprobación), no la que diga hoy el archivo.
+    apr = _aprobacion(settings, cfg["perfil"]) or {}
+    aprobada = apr.get("url_completa") if url_limpia(apr.get("url_completa")) == apr.get("url") else apr.get("url")
+    if not aprobada or url_limpia(aprobada) != url_limpia(cfg["url"]):
+        raise HTTPException(409, "La dirección del perfil no es la que se aprobó: revíselo y apruébelo de nuevo.")
     try:
-        url = policy.check(cfg["url"], body.autorizado)
+        url = policy.check(aprobada, body.autorizado)
     except UrlNotAllowed as exc:
         raise HTTPException(403, f"URL no autorizada: {exc}")
     s = ws.browser()

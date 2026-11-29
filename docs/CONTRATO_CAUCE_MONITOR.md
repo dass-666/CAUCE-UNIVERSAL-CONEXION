@@ -59,6 +59,22 @@ Rechaza peticiones con `Host` u `Origin` no locales y con `Sec-Fetch-Site: cross
 | `GET/POST /api/profiles`, `GET /api/profiles/{nombre}` | perfil | ver §3.4 |
 | `GET /api/audit?limit=N` | — | eventos de auditoría |
 
+Credenciales (revisión de seguridad tras E14; ver `SEGURIDAD.md`):
+- Toda acción que cambia estado (`POST`/`PUT`/`PATCH`/`DELETE`) y `GET /api/audit` exigen la cabecera
+  `X-Cauce-Sesion: <testigo de la interfaz>`: 401 sin credencial, 403 si no vale. Es la credencial de la interfaz del
+  puesto; Monitor no la tiene ni la necesita.
+- Rutas de Monitor: `GET /api/perfiles-formulario`, `GET /api/perfiles-formulario/{perfil}`, `GET /api/modalidad`,
+  `GET /api/operaciones?referencia=…` y `POST /api/expediente/preparar`.
+  - Si el puesto define `CAUCE_MONITOR_SECRETO` (o `CAUCE_MONITOR_SECRETO_FILE`), esas rutas exigen
+    `X-Cauce-Monitor: <secreto>` (o el testigo). Esa cabecera no vale en ninguna otra ruta.
+  - Si no lo define, se comportan como en E13 (sin credencial). Enviar `X-Cauce-Monitor` entonces no molesta.
+- Cabeceras nuevas, todas opcionales y compatibles: `X-Cauce-Monitor` (petición), `X-Cauce-Reto` (petición: nonce de 16
+  a 128 caracteres `[A-Za-z0-9_-]`) y `X-Cauce-Prueba` (respuesta: `hex(HMAC-SHA256(secreto, nonce))`, solo si hay
+  secreto). Con la prueba Monitor comprueba que quien responde en ese puerto es el Forms que comparte su secreto.
+- Un perfil de formulario aprobado queda ligado a su URL (sin query ni fragmento) y a su `formulario_id`. Los
+  aprobados antes de este cambio aparecen como `requiere_nueva_aprobacion` y `preparar` responde 409 hasta aprobarlos
+  de nuevo en la interfaz.
+
 Adiciones de E14 (opcionales y compatibles: quien no las envía ni las lee no nota cambio; ver
 `E14_FORMULARIOS_COMPLEJOS.md`):
 - `POST /api/fill` acepta `por_etapas` (bool), `comprobar_vuelta` (bool) y `perfil_etapas` (nombre de perfil). Con

@@ -200,7 +200,7 @@ def test_a8_revisada_sin_resultado_no_aparece_como_confirmada_ni_sin_pendientes(
     with sync_playwright() as p:
         b = p.chromium.launch(executable_path=os.environ.get("CAUCE_BROWSER_PATH") or None)
         pg = b.new_page()
-        pg.goto(base + "/")
+        pg.goto(base + "/#sesion=" + __import__("os").environ["CAUCE_FORMS_SESION"])   # la interfaz se abre con su testigo, como hace `main()`
         pg.wait_for_function("document.querySelector('#operaciones-pendientes table') !== null", timeout=15000)
         pg.wait_for_function("!document.querySelector('#ind-op').textContent.includes('sin datos')", timeout=15000)
         pend = pg.inner_text("#operaciones-pendientes")

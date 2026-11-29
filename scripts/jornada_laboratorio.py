@@ -52,6 +52,9 @@ def libre() -> int:
         return s.getsockname()[1]
 
 
+SESION_FORMS = ""       # se fija al preparar el entorno de Forms
+
+
 def http(metodo: str, url: str, cuerpo: Any = None, token: Optional[str] = None, timeout: float = 120,
          archivo: Optional[tuple[str, bytes]] = None) -> tuple[int, Any, float]:
     t0 = time.monotonic()
@@ -66,6 +69,8 @@ def http(metodo: str, url: str, cuerpo: Any = None, token: Optional[str] = None,
         req.add_header("Content-Type", "application/json")
     if token:
         req.add_header("Authorization", "Bearer " + token)
+    if SESION_FORMS and "/api/v1" not in url:
+        req.add_header("X-Cauce-Sesion", SESION_FORMS)   # testigo de la interfaz de Forms (su API local lo exige)
     try:
         with OPENER.open(req, timeout=timeout) as r:
             return r.status, json.loads(r.read() or b"null"), time.monotonic() - t0
@@ -215,6 +220,8 @@ class Laboratorio:
             env_f["CAUCE_BROWSER_PATH"] = os.environ["CAUCE_BROWSER_PATH"]
         if os.environ.get("PLAYWRIGHT_BROWSERS_PATH"):
             env_f["PLAYWRIGHT_BROWSERS_PATH"] = os.environ["PLAYWRIGHT_BROWSERS_PATH"]
+        global SESION_FORMS
+        SESION_FORMS = env_f.setdefault("CAUCE_FORMS_SESION", os.urandom(18).hex())
         self.env_forms = env_f
         self.forms = Proc("forms", [python, "-m", "cauce_form_connector.web.app", "--port", str(self.p_forms),
                                     "--no-open"], ROOT, env_f, salida / "forms.log", self.p_forms)

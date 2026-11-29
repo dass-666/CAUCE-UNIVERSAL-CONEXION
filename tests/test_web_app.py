@@ -134,7 +134,7 @@ def test_ui_escapes_labels_from_imported_html(live):
         kw = {"executable_path": os.environ["CAUCE_BROWSER_PATH"]} if os.environ.get("CAUCE_BROWSER_PATH") else {}
         b = p.chromium.launch(**kw)
         pg = b.new_page()
-        pg.goto(base + "/")
+        pg.goto(base + "/#sesion=" + __import__("os").environ["CAUCE_FORMS_SESION"])   # la interfaz se abre con su testigo, como hace `main()`
         pg.click('[data-tab="html"]')
         pg.fill("#html-in", evil)
         pg.click("#btn-analizar")

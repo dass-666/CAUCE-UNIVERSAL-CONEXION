@@ -24,6 +24,7 @@ from ..config_store import ProfileStore
 from ..data_adapter import DataError, columns_of, load_data
 from ..engine import fill_form
 from .. import etapas as ET
+from . import credenciales as CR
 from ..envio import _publica, enviar_protegido, situacion, verificar_operacion
 from .. import modalidades as MOD
 from . import perfiles as PF
@@ -223,6 +224,15 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
 
     app = FastAPI(title="Cauce Universal Form Connector", version="0.2.0rc2", lifespan=lifespan)
     app.state.ws = ws
+    # Secreto del canal de Monitor (opcional). Se lee aquí, una vez, y se retira del entorno; no va a Settings.
+    secreto_monitor = CR.secreto_monitor()
+    app.state.monitor_con_secreto = secreto_monitor is not None
+
+    def _con_prueba(request: Request, resp: Any) -> Any:
+        p = CR.prueba(request.headers, secreto_monitor) if request.url.path.startswith("/api/") else None
+        if p:
+            resp.headers[CR.CABECERA_PRUEBA] = p     # Forms demuestra a Monitor que conoce el secreto
+        return resp
 
     @app.middleware("http")
     async def local_only(request: Request, call_next):
@@ -240,7 +250,14 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
             o = urlsplit(origin)
             if o.hostname not in ("127.0.0.1", "localhost", "::1") or o.port != request.url.port:
                 return JSONResponse({"detail": "Origen no permitido"}, status_code=403)
-        return await call_next(request)
+        # Credenciales: lo que cambia estado exige el testigo de la interfaz; el secreto de Monitor solo vale para
+        # sus rutas (ver credenciales.py). Estar en el mismo equipo no basta.
+        codigo = CR.decidir(request.method, request.url.path, request.headers, ws.sesion, secreto_monitor)
+        if codigo:
+            return _con_prueba(request, JSONResponse(
+                {"detail": "Falta la credencial: esta acción solo puede pedirla la interfaz de este puesto."
+                 if codigo == 401 else "Credencial no válida para esta acción."}, status_code=codigo))
+        return _con_prueba(request, await call_next(request))
 
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
     if LAB_DIR.is_dir():  # los laboratorios solo existen al ejecutar desde el repositorio
