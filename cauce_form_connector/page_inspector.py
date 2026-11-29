@@ -56,6 +56,23 @@ CARGANDO_JS = """
 T = TypeVar("T")
 
 
+# E14 · menos memoria sin tocar el aislamiento entre expedientes (cada expediente sigue en un contexto NUEVO que se
+# cierra al terminar). Medido en la MSI con Chromium con ventana: de ~476 MB a ~414 MB (−13 %). Solo se apagan servicios
+# de fondo que un formulario no usa (extensiones, actualización de componentes, traductor, proceso de reserva). La GPU
+# se deja como está salvo que el puesto pida CAUCE_CHROMIUM_SIN_GPU=1 (−40 MB; dibuja por software).
+ARGS_AHORRO = ("--disable-extensions", "--disable-background-networking", "--disable-component-update",
+               "--no-default-browser-check",
+               "--disable-features=SpareRendererForSitePerProcess,Translate,MediaRouter,OptimizationHints")
+
+
+def argumentos_chromium() -> list[str]:
+    import os
+    if (os.environ.get("CAUCE_CHROMIUM_AHORRO") or "1").strip() == "0":
+        return []
+    extra = ["--disable-gpu"] if (os.environ.get("CAUCE_CHROMIUM_SIN_GPU") or "").strip() == "1" else []
+    return list(ARGS_AHORRO) + extra
+
+
 class BrowserWorker:
     """Ejecuta funciones en un único hilo propietario de Playwright.
 
@@ -228,6 +245,7 @@ class BrowserSession:
             kwargs["executable_path"] = self.settings.browser_path
         if proxy is not None:
             kwargs["proxy"] = proxy
+        kwargs["args"] = argumentos_chromium()
         # Perfil de Chromium y temporales en una carpeta propia de ESTE navegador (se borra al cerrarlo; si el proceso
         # muere, la barre el siguiente arranque de Forms).
         self._tmp = temporales.para_sesion(self.settings)

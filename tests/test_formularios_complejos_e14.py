@@ -534,3 +534,16 @@ def test_la_automatica_sigue_apagada_y_no_recorre_asistentes(puesto, portal, mon
 def test_veredicto_de_envio(op, valor_, motivo):
     v = ET.veredicto_de_envio(op)
     assert (v["veredicto"], v["motivo"]) == (valor_, motivo)
+
+
+def test_e14_argumentos_de_chromium_ahorran_memoria_y_se_pueden_apagar(monkeypatch):
+    from cauce_form_connector import page_inspector as pi
+    monkeypatch.delenv("CAUCE_CHROMIUM_AHORRO", raising=False)
+    monkeypatch.delenv("CAUCE_CHROMIUM_SIN_GPU", raising=False)
+    a = pi.argumentos_chromium()
+    assert "--disable-extensions" in a and "--disable-gpu" not in a
+    assert not any(x.startswith(("--no-sandbox", "--disable-web-security", "--user-data-dir", "--disable-site-isolation")) for x in a)
+    monkeypatch.setenv("CAUCE_CHROMIUM_SIN_GPU", "1")
+    assert "--disable-gpu" in pi.argumentos_chromium()
+    monkeypatch.setenv("CAUCE_CHROMIUM_AHORRO", "0")
+    assert pi.argumentos_chromium() == []
