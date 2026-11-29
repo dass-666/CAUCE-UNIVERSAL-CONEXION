@@ -118,6 +118,10 @@ def main(argv: list[str] | None = None) -> int:
     p_fi.add_argument("--screenshot")
     p_fi.add_argument("--headed", action="store_true", help="mostrar la ventana del navegador")
 
+    p_cc = sub.add_parser("comprobar-cuenta", help="¿puede Forms trabajar con esta cuenta del sistema sin leer lo de "
+                                                    "Monitor? (ejecútelo COMO la cuenta del conector)")
+    p_cc.add_argument("--debe-denegar", action="append", default=[], metavar="RUTA",
+                      help="ruta que esta cuenta NO debe poder leer (repetible): carpeta de Monitor, base, .env…")
     p_op = sub.add_parser("operaciones", help="OPERADOR: ver y revisar operaciones con resultado desconocido")
     sop = p_op.add_subparsers(dest="accion", required=True)
     sop.add_parser("listar", help="operaciones recientes y pendientes (sin datos personales)")
@@ -144,6 +148,9 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     settings = get_settings()
 
+    if args.cmd == "comprobar-cuenta":
+        from . import cuenta
+        return cuenta.main(get_settings(), args.debe_denegar)
     if args.cmd == "operaciones":
         return _operaciones(args, settings)
     if args.cmd == "estado":

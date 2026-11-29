@@ -255,7 +255,8 @@ def _lote(ws: Any, mapping: dict, filas: list[int], delay_ms: Optional[int], for
                     break
                 try:
                     r = ws.worker.run(enviar_protegido, s, "ENVIAR", ws.registro, ws.registro.huella(row), ws.audit,
-                                      ws.diag, destino=ws.destino_rellenado, destino_v1=ws.destino_v1_rellenado)
+                                      ws.diag, destino=ws.destino_rellenado, destino_v1=ws.destino_v1_rellenado,
+                                      referencia=_referencia(row))
                 except OperacionBloqueada as exc:
                     res["estado"] = "bloqueada"
                     a.resultados.append(res)

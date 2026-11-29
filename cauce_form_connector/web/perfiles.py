@@ -257,6 +257,8 @@ def preparar(ws: Any, body: PrepararIn, rellenar) -> dict:
     """Expediente + perfil APROBADO → formulario rellenado y verificado en el navegador del puesto. No envía: el envío
     sigue la modalidad activa (manual, supervisada con ENVIAR o lote automático) y el registro de operaciones."""
     settings = ws.settings
+    # Lo del expediente anterior no sobrevive a la preparación de otro, aunque esta falle a medio camino
+    ws.descartar_datos()
     cfg = _cargar(settings, body.perfil)
     st = estado(cfg, settings)
     if st["estado"] != "aprobado":

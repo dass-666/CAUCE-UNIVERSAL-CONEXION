@@ -9,11 +9,32 @@ function msg(el, text, kind = "info") {
   el.className = "msg " + kind;
 }
 
+// Testigo de la sesión (E13): llega en el fragmento al abrir la interfaz; sin él la API no devuelve valores.
+const SESION = (() => {
+  const m = location.hash.match(/sesion=([A-Za-z0-9_-]+)/);
+  let t = m ? m[1] : null;
+  try { if (t) sessionStorage.setItem("cauce_sesion", t); else t = sessionStorage.getItem("cauce_sesion"); } catch (_) { /* sin almacenamiento */ }
+  if (m) history.replaceState(null, "", location.pathname + location.search);
+  return t || "";
+})();
+
 async function api(path, opts = {}) {
+  opts.headers = Object.assign({}, opts.headers || {}, { "X-Cauce-Sesion": SESION });
   const r = await fetch(path, opts);
   const data = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(data.detail || `Error ${r.status}`);
   return data;
+}
+// La captura contiene datos personales: se pide con el testigo de la sesión y se muestra desde memoria.
+async function mostrarCaptura(alt) {
+  try {
+    const r = await fetch("/api/screenshot", { headers: { "X-Cauce-Sesion": SESION }, cache: "no-store" });
+    if (!r.ok) throw new Error();
+    const img = document.createElement("img");
+    img.alt = alt; img.src = URL.createObjectURL(await r.blob());
+    img.onload = () => URL.revokeObjectURL(img.src);
+    $("#captura").replaceChildren(img);
+  } catch (_) { $("#captura").textContent = "Captura no disponible."; }
 }
 const postJSON = (path, body) => api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 
@@ -161,7 +182,7 @@ $("#btn-fill").addEventListener("click", async () => {
       </tbody></table>
       ${rep.confirmations.length ? `<h3>Confirmaciones</h3><ul>${rep.confirmations.map((c) => `<li class="${c.match ? "ok" : "error"}">${esc(c.label)}: ${esc(c.detail)}</li>`).join("")}</ul>` : ""}
       ${rep.submit_buttons.length ? `<p>Botón de envío detectado (no pulsado): <strong>${rep.submit_buttons.map(esc).join(", ")}</strong></p>` : ""}`;
-    $("#captura").innerHTML = `<img alt="Captura del formulario rellenado" src="/api/screenshot?t=${Date.now()}">`;
+    mostrarCaptura("Captura del formulario rellenado");
   } catch (e) { msg($("#fill-msg"), e.message, "error"); }
 });
 
@@ -186,7 +207,7 @@ $("#btn-enviar").addEventListener("click", async () => {
     const kind = op.estado === "confirmada" ? "ok" : op.estado === "incierta" ? "error" : "aviso";
     msg($("#envio-msg"), `Operación ${op.id}: ${textoEstado(op)}${op.folio ? " · folio " + op.folio : ""}. ${r.nota}`, kind);
     $("#frase").value = "";
-    $("#captura").innerHTML = `<img alt="Captura tras el envío" src="/api/screenshot?t=${Date.now()}">`;
+    mostrarCaptura("Captura tras el envío");
   } catch (e) { msg($("#envio-msg"), e.message, "error"); }
   finally { b.disabled = false; refrescarEstado(); refrescarOperaciones(); refrescarTrabajo(); }
 });

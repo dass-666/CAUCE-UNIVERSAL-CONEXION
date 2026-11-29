@@ -15,6 +15,7 @@ import argparse
 import json
 import os
 import socket
+import secrets
 import subprocess
 import sys
 import time
@@ -39,7 +40,8 @@ def main() -> int:
     args = ap.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
     port = _free_port()
-    env = dict(os.environ, CAUCE_HEADLESS="1" if args.headless else "0",
+    sesion = secrets.token_urlsafe(18)       # testigo de la interfaz (E13): sin él la API no devuelve valores
+    env = dict(os.environ, CAUCE_FORMS_SESION=sesion, CAUCE_HEADLESS="1" if args.headless else "0",
                CAUCE_AUDIT_PATH=str(OUT / "audit.jsonl"))
     app = subprocess.Popen([sys.executable, "-m", "cauce_form_connector.web.app", "--no-open", "--port", str(port)],
                            cwd=ROOT, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -61,7 +63,7 @@ def main() -> int:
         with sync_playwright() as p:
             b = p.chromium.launch(headless=args.headless, **kw)
             pg = b.new_page(viewport={"width": 1280, "height": 900})
-            pg.goto(base + "/")
+            pg.goto(base + "/#sesion=" + sesion)
             paso(1, "Abrir la interfaz local", "Conector universal" in pg.title() + pg.text_content("h1"))
             pg.screenshot(path=str(OUT / "1_interfaz.png"))
 

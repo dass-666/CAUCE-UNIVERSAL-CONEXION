@@ -210,7 +210,12 @@ class BrowserSession:
             return self
         from playwright.sync_api import sync_playwright
 
-        self._pw = sync_playwright().start()
+        from . import temporales
+        # Perfil de Chromium y temporales en una carpeta propia de ESTE navegador (se borra al cerrarlo; si el proceso
+        # muere, la barre el siguiente arranque de Forms).
+        self._tmp = temporales.para_sesion(self.settings)
+        with temporales.entorno_temporal(self._tmp):
+            self._pw = sync_playwright().start()
         kwargs: dict[str, Any] = {"headless": self.headless}
         if self.settings.browser_path:
             kwargs["executable_path"] = self.settings.browser_path
@@ -300,6 +305,9 @@ class BrowserSession:
             self._pw.stop()
         self._pw = self._browser = self._context = self.page = None
         self._cierre_propio = False
+        from . import temporales
+        temporales.borrar(getattr(self, "_tmp", None))
+        self._tmp = None
 
     def __enter__(self) -> "BrowserSession":
         return self.start()

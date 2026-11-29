@@ -66,7 +66,7 @@ MAX_CERRADAS = 500                                    # las abiertas nunca se de
 
 CAMPOS = {"id", "creada", "actualizada", "estado", "motivo", "huella", "origen", "token_portal", "folio",
           "sesion_ne", "marca_ne", "revision", "aviso_en_curso", "envio_observado", "api_acuse",
-          "posts_vistos", "ref_solicitud", "revision_red", "destino"}
+          "posts_vistos", "ref_solicitud", "revision_red", "destino", "referencia", "perfil"}
 RESULTADOS_ACLARACION = ("mismo", "distinto")        # aclaración de identidad ambigua: lo decide un operador
 MAX_ACLARACIONES = 200
 RESULTADOS_REVISION = ("recibido", "no_recibido", "sin_determinar")
@@ -119,6 +119,8 @@ _HUELLA_RE = re.compile(r"^h_[0-9a-f]{24}$")
 _DESTINO_V1_RE = re.compile(r"^d_[0-9a-f]{16}(\.[0-9a-f]{16}){1,300}$")
 _DESTINO_V2_RE = re.compile(r"^e_[0-9a-f]{16}(\.r[0-9a-f]{16}(\.[0-9a-f]{16}){0,300}|(\.[0-9a-f]{16}){1,300})$")
 _DESTINO_RE = re.compile(_DESTINO_V1_RE.pattern + "|" + _DESTINO_V2_RE.pattern)
+_REF_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.\-]{0,39}")
+_PERFIL_RE = re.compile(r"[a-z0-9_]{1,80}")
 _AC_RE = re.compile(r"^ac_[0-9a-f]{12}$")
 # Campo de la página que identifica al expediente (último tramo de la clave, sin acentos, en minúsculas)
 _CAMPO_REF_RE = re.compile(r"(^|_)(expediente|expte|exp|num_?exp|no_?exp)(_|$)")
@@ -400,6 +402,12 @@ class RegistroOperaciones:
         u = urlsplit(url or "")
         puerto = u.port or {"http": 80, "https": 443}.get(u.scheme, "")
         return f"{u.scheme}://{(u.hostname or '').lower()}:{puerto}{u.path or '/'}"
+
+    def marca_referencia(self, referencia: Optional[str]) -> Optional[str]:
+        """HMAC de la referencia del expediente (``rf_…``): permite buscar por ella sin guardarla en claro."""
+        if not referencia or not _REF_RE.fullmatch(str(referencia)):
+            return None
+        return "rf_" + self._mac(json.dumps(["referencia", str(referencia)], ensure_ascii=False))
 
     def _mac(self, t: str) -> str:
         return hmac.new(self._clave, t.encode("utf-8"), hashlib.sha256).hexdigest()[:16]
@@ -719,7 +727,8 @@ class RegistroOperaciones:
     # ------------------------------------------------------------------ transiciones
     def iniciar(self, huella: str, origen: str, token_portal: Optional[str], sesion_ne: Optional[str],
                 api_acuse: Optional[str] = None, destino: Optional[str] = None,
-                destino_v1: Optional[str] = None) -> dict:
+                destino_v1: Optional[str] = None, referencia: Optional[str] = None,
+                perfil: Optional[str] = None) -> dict:
         """Crea la operación ``en_curso`` y la guarda en disco. Lanza OSError si no puede (entonces NO se envía)."""
         if not self._clave_persistida:
             raise OSError("huella.key no se pudo guardar: la protección contra duplicados no sobreviviría a un reinicio")
@@ -741,7 +750,11 @@ class RegistroOperaciones:
                  "marca_ne": None, "revision": None, "aviso_en_curso": None, "envio_observado": None,
                  # solo la API del portal PROPIO (127.0.0.1/localhost), para verificar el acuse más tarde
                  "api_acuse": api_acuse if api_acuse and _API_RE.match(api_acuse) else None,
-                 "destino": destino if destino and _DESTINO_RE.match(destino) else None}
+                 "destino": destino if destino and _DESTINO_RE.match(destino) else None,
+                 # para conciliar con Monitor (E13): la referencia del expediente se guarda como HMAC con la clave
+                 # local (el número de expediente identifica a una persona: no va en claro al disco), y el perfil.
+                 "referencia": self.marca_referencia(referencia),
+                 "perfil": perfil if perfil and _PERFIL_RE.fullmatch(perfil) else None}
             self.ops.append(o)
             try:
                 self._guardar()

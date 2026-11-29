@@ -105,7 +105,8 @@ def _esperar_acuse(session: BrowserSession, limite_s: float, documentos: list) -
 def enviar_protegido(session: BrowserSession, confirmation_phrase: str, registro: RegistroOperaciones,
                      huella: str, audit: Optional[AuditLog] = None, diagnostico: Any = None,
                      button_text: str = "", acuse_espera_s: float = ACUSE_ESPERA_S,
-                     destino: Optional[str] = None, destino_v1: Optional[str] = None) -> dict[str, Any]:
+                     destino: Optional[str] = None, destino_v1: Optional[str] = None,
+                     referencia: Optional[str] = None, perfil: Optional[str] = None) -> dict[str, Any]:
     audit = audit or AuditLog(None)
     humanos_antes = session.envios_humanos           # envíos de la persona atendidos hasta ahora (ver paso 4)
     # 1. comprobaciones previas (mismas reglas H1 que submit_with_human_confirmation)
@@ -140,7 +141,7 @@ def enviar_protegido(session: BrowserSession, confirmation_phrase: str, registro
     sesion_ne = getattr(getattr(diagnostico, "c", None), "session_id", None) if diagnostico else None
     try:
         op = registro.iniciar(huella, analysis.source_label, token, sesion_ne, api_base if token else None,
-                              destino=destino, destino_v1=destino_v1)
+                              destino=destino, destino_v1=destino_v1, referencia=referencia, perfil=perfil)
     except BaseException as exc:
         session.aprobacion_en_uso = False
         # OperacionBloqueada es PermissionError, y PermissionError es OSError: antes un bloqueo detectado aquí se
@@ -270,7 +271,7 @@ def _publica(o: dict) -> dict:
     """Vista de una operación para la interfaz (sin huella ni token)."""
     return {k: o.get(k) for k in ("id", "creada", "actualizada", "estado", "motivo", "origen", "folio", "sesion_ne",
                                   "aviso_en_curso", "envio_observado", "posts_vistos", "revision",
-                                  "ref_solicitud", "revision_red")} | \
+                                  "ref_solicitud", "revision_red", "perfil")} | \
            {"verificable": bool(o.get("token_portal")), "situacion": situacion(o),
             "resultado_revision": ((o.get("revision") or {}).get("resultado") or "sin_determinar")
             if o.get("estado") == REVISADA else None}

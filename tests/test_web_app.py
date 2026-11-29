@@ -37,7 +37,7 @@ def live(tmp_path_factory):
 
 
 def test_api_full_flow(live):
-    c = httpx.Client(base_url=live["base"], timeout=60)
+    c = httpx.Client(base_url=live["base"], timeout=60, headers={"X-Cauce-Sesion": live["app"].state.ws.sesion})
     assert "03_validaciones.html" in c.get("/api/lab").json()
     r = c.post("/api/data", files={"file": ("p.xlsx", (DATA / "personas_ficticias.xlsx").read_bytes())})
     assert r.status_code == 200 and r.json()["rows"] == 2
@@ -93,7 +93,7 @@ def test_ui_end_to_end(live, tmp_path):
         kw = {"executable_path": os.environ["CAUCE_BROWSER_PATH"]} if os.environ.get("CAUCE_BROWSER_PATH") else {}
         b = p.chromium.launch(**kw)
         pg = b.new_page(viewport={"width": 1280, "height": 900})
-        pg.goto(live["base"] + "/")
+        pg.goto(live["base"] + "/#sesion=" + live["app"].state.ws.sesion)
         pg.select_option("#lab-sel", "02_dinamico.html")
         pg.set_input_files("#data-file", str(DATA / "personas_ficticias.csv"))
         pg.wait_for_selector("#datos-msg.ok")
