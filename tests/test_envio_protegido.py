@@ -235,10 +235,13 @@ def test_validacion_del_navegador_bloquea_el_envio_no_enviada(nav, portal, tmp_p
     pol = UrlPolicy(allow_file=False)
     nav.open_url(pol.check(portal.url + "/tramite", False), pol.guard(False))
     campos = nav.inspect().all_fields
-    fill_form(nav, {f.key: f.name for f in campos if f.name in row}, row)
-    out = enviar(nav, reg, row, acuse_espera_s=2)
-    assert out["operacion"]["estado"] == NO_ENVIADA
+    rep = fill_form(nav, {f.key: f.name for f in campos if f.name in row}, row)
+    assert not rep.ok                                       # la verificación ya marca el campo inválido
+    # E12: con diferencias en el relleno, Forms se niega antes del clic (antes llegaba a pulsar y quedaba no_enviada)
+    with pytest.raises(PermissionError, match="no quedó como se esperaba"):
+        enviar(nav, reg, row, acuse_espera_s=2)
     assert portal.portal.estadisticas()["peticiones_post"] == 0
+    assert reg.lista() == []                                # ni siquiera se abrió una operación
 
 
 def test_portal_ajeno_sin_acuse_nunca_se_da_por_recibido(nav, lab_url, tmp_path, rows):
@@ -387,6 +390,7 @@ def test_ninguna_ruta_de_produccion_envia_sin_el_registro_durable():
                   {a.name for n in ast.walk(arbol) if isinstance(n, ast.ImportFrom) for a in n.names}
         usos[py.relative_to(paquete).as_posix()] = nombres
     assert [f for f, n in usos.items() if "submit_with_human_confirmation" in n] == []      # solo definida en engine.py
-    assert [f for f, n in usos.items() if "enviar_protegido" in n] == ["web/app.py"]
+    # E12: el lote automático (modalidades.py) también envía SOLO por enviar_protegido (mismo registro durable)
+    assert sorted(f for f, n in usos.items() if "enviar_protegido" in n) == ["modalidades.py", "web/app.py"]
     cli = (paquete / "cli.py").read_text("utf-8")
     assert "enviar_protegido" not in cli and "submit" not in cli.lower().replace("submit_", "")

@@ -138,6 +138,7 @@ class BrowserSession:
         # --- H1: el envío no es una capacidad permanente de la sesión ---
         self.integration_mode = False      # True: no existe envío programático (modo `preparar`)
         self.submit_armed = False          # solo tras un relleno completado en ESTA página; un solo uso
+        self.relleno_ok = False            # el último relleno quedó verificado campo a campo (sin diferencias)
         self.submit_events: list[tuple[bool, float]] = []  # (¿con gesto de usuario activo?, instante monotónico)
         self._observed_page = None
         # Integración con Network Engine: avisar si el navegador o la página se cierran SIN que Forms lo pida

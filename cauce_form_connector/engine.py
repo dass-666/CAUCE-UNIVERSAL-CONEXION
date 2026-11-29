@@ -36,6 +36,7 @@ def fill_form(session: BrowserSession, mapping: dict[str, Optional[str]], row: d
     analysis = session.inspect()
     report = FillReport(ok=False, stopped_before_submit=True)
     session.submit_armed = False        # un envío posterior exige ESTE relleno revisado (H1)
+    session.relleno_ok = False          # y que haya quedado verificado sin diferencias
     if analysis.safety.blocked:
         report.blocked, report.blocked_reasons = True, analysis.safety.reasons
         audit.log("fill_blocked", reasons=analysis.safety.reasons, source_label=analysis.source_label)
@@ -129,6 +130,7 @@ def fill_form(session: BrowserSession, mapping: dict[str, Optional[str]], row: d
     report.duration_ms = int((time.monotonic() - t0) * 1000)
     session.observe_submits()
     session.submit_armed = True
+    session.relleno_ok = report.ok      # con diferencias, ENVIAR (y la automática) se niegan; la persona decide
     if screenshot_path:
         report.screenshot = session.screenshot(screenshot_path)
     audit.log("fill_done", ok=report.ok, count=len(filled), duration_ms=report.duration_ms,
@@ -179,6 +181,8 @@ def submit_with_human_confirmation(session: BrowserSession, confirmation_phrase:
         raise PermissionError("Modo de integración: el conector no envía formularios.")
     if not session.submit_armed:
         raise PermissionError("No hay un relleno revisado pendiente de envío (aprobación de un solo uso).")
+    if not getattr(session, "relleno_ok", False):
+        raise PermissionError("El formulario no quedó como se esperaba (algún campo tiene diferencias o quedó sin rellenar): no se envía. Revise los campos marcados y vuelva a rellenar.")
     analysis = session.inspect()
     if analysis.safety.blocked:
         raise PermissionError("La página requiere intervención humana directa: envíe desde el navegador.")

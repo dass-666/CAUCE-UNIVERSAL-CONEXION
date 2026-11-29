@@ -115,6 +115,8 @@ def enviar_protegido(session: BrowserSession, confirmation_phrase: str, registro
         raise PermissionError("Modo de integración: el conector no envía formularios.")
     if not session.submit_armed:
         raise PermissionError("No hay un relleno revisado pendiente de envío (aprobación de un solo uso).")
+    if not getattr(session, "relleno_ok", False):
+        raise PermissionError("El formulario no quedó como se esperaba (algún campo tiene diferencias o quedó sin rellenar): no se envía. Revise los campos marcados y vuelva a rellenar.")
     registro.comprobar(huella, destino, destino_v1)  # lanza OperacionBloqueada (subclase de PermissionError)
     analysis = session.inspect()
     if analysis.safety.blocked:

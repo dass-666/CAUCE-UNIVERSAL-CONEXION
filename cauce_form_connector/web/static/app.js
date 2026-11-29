@@ -128,6 +128,7 @@ $("#btn-guardar").addEventListener("click", async () => {
     const r = await postJSON("/api/profiles", { name: $("#perfil-nombre").value, mapping: state.mapping });
     msg($("#perfil-msg"), `Guardado en profiles/${r.saved}`, "ok");
     loadProfiles();
+  cargarPerfilesFormulario();
   } catch (e) { msg($("#perfil-msg"), e.message, "error"); }
 });
 
@@ -152,7 +153,8 @@ $("#btn-fill").addEventListener("click", async () => {
     const rep = r.report;
     if (rep.blocked) { msg($("#fill-msg"), "No se rellenó: " + rep.blocked_reasons.join(" "), "error"); return; }
     msg($("#fill-msg"), rep.ok ? `Completado y verificado en ${rep.duration_ms} ms. Detenido antes del envío.`
-      : "Terminado con incidencias: revise la tabla. Detenido antes del envío.", rep.ok ? "ok" : "aviso");
+      : "Terminado con diferencias: Forms NO enviará este relleno. Revise los campos marcados y vuelva a rellenar.", rep.ok ? "ok" : "error");
+    refrescarTrabajo();
     $("#resultados").innerHTML = `<table><thead><tr><th>Campo</th><th>Método</th><th>Teclas</th><th>Esperado</th><th>Registrado</th><th>Estado</th><th>Detalle</th></tr></thead><tbody>
       ${rep.results.map((x) => `<tr><td>${esc(x.label || x.field_key)}${x.discovered_late ? ' <span class="chip">apareció al rellenar</span>' : ""}</td>
         <td>${esc(x.method)}</td><td>${x.keystrokes || ""}</td><td>${esc(x.expected)}</td><td>${esc(x.actual)}</td>
@@ -187,7 +189,7 @@ $("#btn-enviar").addEventListener("click", async () => {
     $("#frase").value = "";
     $("#captura").innerHTML = `<img alt="Captura tras el envío" src="/api/screenshot?t=${Date.now()}">`;
   } catch (e) { msg($("#envio-msg"), e.message, "error"); }
-  finally { b.disabled = false; refrescarEstado(); refrescarOperaciones(); }
+  finally { b.disabled = false; refrescarEstado(); refrescarOperaciones(); refrescarTrabajo(); }
 });
 
 // ------------------------------------------------------------ estado del puesto y operaciones
@@ -281,6 +283,183 @@ $("#btn-audit").addEventListener("click", async () => {
   $("#audit").textContent = ev.map((e) => JSON.stringify(e)).join("\n");
 });
 
+// ------------------------------------------------------------ modalidades y estado del trabajo
+const TXT_PARADA = { relleno_con_diferencias: "el relleno tuvo diferencias", operacion_con_resultado_desconocido: "hay una operación con resultado desconocido",
+  identidad_por_aclarar: "hay una identidad de expediente por aclarar", revision_sin_resultado: "hay una revisión sin resultado",
+  revision_general_pendiente: "el registro necesita revisión general", network_engine_pide_revision: "Network Engine pide revisión",
+  network_engine_no_disponible: "Network Engine no está disponible", portal_no_automatizable: "la página no es el portal de laboratorio verificable",
+  detenida_por_la_persona: "la detuvo usted", envio_rechazado: "Forms se negó a enviar" };
+function textoParada(m) {
+  if (!m) return "completado";
+  if (m.startsWith("resultado_")) return `un envío terminó como «${m.slice(10)}» (no confirmado)`;
+  if (m.startsWith("bloqueada_")) return `el registro bloqueó un envío (${m.slice(10)})`;
+  if (m.startsWith("conectividad_")) return `conectividad ${m.slice(13)}`;
+  return TXT_PARADA[m] || m;
+}
+function mostrarBloques(mod) {
+  $("#bloque-manual").hidden = mod !== "manual";
+  $("#bloque-supervisada").hidden = mod !== "supervisada";
+  $("#bloque-automatica").hidden = mod !== "automatica";
+}
+async function cargarModalidad() {
+  let d;
+  try { d = await api("/api/modalidad"); } catch (_) { return; }
+  const sel = $("#modalidad-sel");
+  sel.value = d.modalidad;
+  sel.querySelector('option[value="automatica"]').disabled = !d.automatica_permitida;
+  if (!d.automatica_permitida) sel.querySelector('option[value="automatica"]').textContent = "Automática (desactivada en este puesto)";
+  mostrarBloques(d.modalidad);
+}
+$("#modalidad-sel").addEventListener("change", async (e) => {
+  try {
+    const d = await postJSON("/api/modalidad", { modalidad: e.target.value });
+    mostrarBloques(d.modalidad);
+    msg($("#modalidad-msg"), `Modalidad activa: ${d.modalidad}.`, "ok");
+  } catch (err) { msg($("#modalidad-msg"), err.message, "error"); cargarModalidad(); }
+  refrescarTrabajo();
+});
+function filasDe(texto) {
+  const out = [];
+  for (const parte of texto.split(",").map((x) => x.trim()).filter(Boolean)) {
+    const m = parte.match(/^(\d+)(?:-(\d+))?$/);
+    if (!m) throw new Error(`Filas no válidas: «${parte}»`);
+    const a = +m[1], b = m[2] ? +m[2] : a;
+    for (let i = a; i <= b; i++) out.push(i - 1);
+  }
+  return out;
+}
+$("#btn-auto").addEventListener("click", async () => {
+  try {
+    await postJSON("/api/auto/iniciar", { mapping: state.mapping, filas: filasDe($("#auto-filas").value),
+      frase: $("#auto-frase").value, delay_ms: +$("#delay").value });
+    $("#auto-frase").value = "";
+    msg($("#modalidad-msg"), "Lote automático iniciado. No toque la ventana del navegador mientras trabaja.", "info");
+  } catch (e) { msg($("#modalidad-msg"), e.message, "error"); }
+  refrescarTrabajo();
+});
+$("#btn-auto-parar").addEventListener("click", async () => {
+  try { await postJSON("/api/auto/detener", {}); } catch (e) { msg($("#modalidad-msg"), e.message, "error"); }
+  refrescarTrabajo();
+});
+async function refrescarTrabajo() {
+  let t;
+  try { t = await api("/api/trabajo"); } catch (_) { return; }
+  const r = t.ultimo_relleno, l = t.lote, partes = [];
+  partes.push(`<div><strong>Modalidad activa:</strong> ${esc(t.modalidad)}</div>`);
+  if (t.expediente_preparado) partes.push(`<div><strong>Perfil:</strong> ${esc(t.expediente_preparado.perfil)}${t.expediente_preparado.faltan.length ? ' · <span class="error">faltan datos: ' + t.expediente_preparado.faltan.map(esc).join(", ") + "</span>" : ""}</div>`);
+  partes.push(`<div><strong>Expediente en proceso:</strong> ${t.en_curso ? `fila ${t.en_curso.fila}${t.en_curso.expediente ? " · " + esc(t.en_curso.expediente) : ""}` : "ninguno"}</div>`);
+  if (r) {
+    partes.push(`<div><strong>Último relleno (fila ${r.fila + 1}):</strong> ${r.ok ? '<span class="ok">correcto, todos los campos verificados</span>'
+      : `<span class="error">con diferencias (${r.con_diferencias})${r.campos_con_diferencias.length ? ": " + r.campos_con_diferencias.map(esc).join(", ") : ""}. No se enviará.</span>`}</div>`);
+    partes.push(`<div><strong>Acuse verificable:</strong> ${r.acuse_verificable ? '<span class="ok">sí (portal propio)</span>' : '<span class="aviso">no: el resultado de un envío quedará por revisar</span>'}</div>`);
+  }
+  if (l && (l.en_marcha || l.resultados.length)) {
+    const conf = l.resultados.filter((x) => x.estado === "confirmada").length;
+    partes.push(`<div><strong>Lote automático:</strong> ${l.en_marcha ? "en marcha" : "terminado: " + esc(textoParada(l.motivo_parada))} · ${conf} confirmada(s) de ${l.filas.length}${l.detalle ? " · " + esc(l.detalle) : ""}</div>`);
+  }
+  $("#trabajo").innerHTML = partes.join("");
+}
+
+// ------------------------------------------------------------ perfiles de formulario y expediente (E12)
+const TXT_PERFIL = { aprobado: "aprobado", pendiente_revision: "pendiente de revisión",
+  requiere_nueva_aprobacion: "cambió desde su aprobación: apruébelo de nuevo", no_valido: "archivo no válido" };
+const perfilSel = { archivo: null, detalle: null };
+
+async function cargarPerfilesFormulario() {
+  let lista = [];
+  try { lista = await api("/api/perfiles-formulario"); } catch (e) { msg($("#perfil-msg"), e.message, "error"); return; }
+  if (!lista.length) { $("#perfiles-lista").innerHTML = '<p class="ayuda">Sin perfiles todavía. Importe el que descargó de la vista previa.</p>'; return; }
+  $("#perfiles-lista").innerHTML = `<table><thead><tr><th></th><th>Perfil</th><th>Formulario</th><th>Campos</th><th>Estado</th></tr></thead><tbody>
+    ${lista.map((p) => `<tr><td><input type="radio" name="perfil-elegido" value="${esc(p.archivo)}" ${p.archivo === perfilSel.archivo ? "checked" : ""} ${p.estado === "no_valido" ? "disabled" : ""}></td>
+      <td>${esc(p.nombre || p.perfil || p.archivo)}</td><td>${esc(p.url)}</td><td>${p.campos}</td>
+      <td class="estado ${p.estado === "aprobado" ? "confirmada" : "incierta"}">${esc(TXT_PERFIL[p.estado] || p.estado)}</td></tr>`).join("")}</tbody></table>`;
+  document.querySelectorAll('input[name="perfil-elegido"]').forEach((r) => r.addEventListener("change", () => abrirPerfil(r.value)));
+}
+
+function pintarPerfil(d) {
+  perfilSel.archivo = d.archivo; perfilSel.detalle = d;
+  $("#perfil-detalle").hidden = false;
+  $("#perfil-titulo").textContent = `${d.nombre || d.perfil} (${d.perfil})`;
+  $("#perfil-estado").innerHTML = `Estado: <strong>${esc(TXT_PERFIL[d.estado] || d.estado)}</strong>${d.aprobado_por ? " · aprobado por " + esc(d.aprobado_por) : ""} · ${esc(d.url)}`;
+  $("#perfil-confirmar").placeholder = `Escriba ${d.archivo} para aprobar`;
+  const opciones = (sel) => d.rutas_expediente.map((r) => `<option ${r === sel ? "selected" : ""}>${esc(r)}</option>`).join("")
+    + (d.rutas_expediente.includes(sel) ? "" : `<option selected>${esc(sel)}</option>`);
+  $("#perfil-campos").innerHTML = `<table><thead><tr><th>Dato</th><th>Campo del formulario</th><th>Dato del expediente (Monitor)</th><th>Notas</th><th>Quitar</th></tr></thead><tbody>
+    ${d.campos.map((c) => `<tr data-logico="${esc(c.logico)}"><td>${esc(c.logico)}</td>
+      <td><input class="pf-clave" value="${esc(c.clave)}"></td><td><select class="pf-ruta">${opciones(c.ruta)}</select></td>
+      <td>${c.equivalencia ? "tabla de equivalencias " : ""}${c.formato_fecha ? "fecha " + esc(c.formato_fecha) + " " : ""}${c.pendiente ? '<span class="aviso">por revisar</span>' : ""}</td>
+      <td><input type="checkbox" class="pf-quitar"></td></tr>`).join("")}</tbody></table>
+    ${d.pendientes_revision.length ? `<p class="ayuda">Sin correspondencia todavía: ${d.pendientes_revision.map((x) => esc(x.nombre_logico || x.clave || "")).join(", ")}</p>` : ""}`;
+}
+
+async function abrirPerfil(archivo) {
+  try { pintarPerfil(await api("/api/perfiles-formulario/" + encodeURIComponent(archivo))); msg($("#perfil-msg"), "", "info"); }
+  catch (e) { msg($("#perfil-msg"), e.message, "error"); }
+}
+
+$("#btn-perfil-importar").addEventListener("click", async () => {
+  const f = $("#perfil-archivo").files[0];
+  if (!f) return msg($("#perfil-msg"), "Elija el archivo del perfil.", "error");
+  let perfil;
+  try { perfil = JSON.parse(await f.text()); } catch (_) { return msg($("#perfil-msg"), "El archivo no es JSON.", "error"); }
+  try {
+    const d = await postJSON("/api/perfiles-formulario/importar", { perfil, reemplazar: $("#perfil-reemplazar").checked });
+    pintarPerfil(d); await cargarPerfilesFormulario();
+    msg($("#perfil-msg"), "Perfil importado. Revise las correspondencias y apruébelo.", "ok");
+  } catch (e) { msg($("#perfil-msg"), e.message, "error"); }
+});
+
+$("#btn-perfil-guardar").addEventListener("click", async () => {
+  const campos = {}, quitar = [];
+  document.querySelectorAll("#perfil-campos tr[data-logico]").forEach((tr) => {
+    const l = tr.dataset.logico;
+    if (tr.querySelector(".pf-quitar").checked) quitar.push(l);
+    else campos[l] = { clave: tr.querySelector(".pf-clave").value.trim(), ruta: tr.querySelector(".pf-ruta").value };
+  });
+  try {
+    pintarPerfil(await postJSON(`/api/perfiles-formulario/${encodeURIComponent(perfilSel.archivo)}/correspondencias`, { campos, quitar }));
+    await cargarPerfilesFormulario();
+    msg($("#perfil-msg"), "Correspondencias guardadas. El perfil necesita aprobación antes de usarse.", "ok");
+  } catch (e) { msg($("#perfil-msg"), e.message, "error"); }
+});
+
+$("#btn-perfil-aprobar").addEventListener("click", async () => {
+  const b = $("#btn-perfil-aprobar"); b.disabled = true;
+  msg($("#perfil-msg"), "Comprobando el formulario y guardando el perfil aprobado…", "info");
+  try {
+    const d = await postJSON(`/api/perfiles-formulario/${encodeURIComponent(perfilSel.archivo)}/aprobar`, {
+      aprobado_por: $("#perfil-revisor").value.trim(), confirmar: $("#perfil-confirmar").value.trim(),
+      autorizado: $("#perfil-autorizado").checked });
+    pintarPerfil(d); await cargarPerfilesFormulario();
+    msg($("#perfil-msg"), "Perfil aprobado. Ya puede preparar expedientes con él.", "ok");
+  } catch (e) { msg($("#perfil-msg"), e.message, "error"); }
+  finally { b.disabled = false; }
+});
+
+$("#btn-preparar").addEventListener("click", async () => {
+  const f = $("#expediente-archivo").files[0], out = $("#preparar-msg");
+  if (!perfilSel.archivo) return msg(out, "Elija un perfil.", "error");
+  if (!f) return msg(out, "Elija el expediente (JSON de Monitor).", "error");
+  let expediente;
+  try { expediente = JSON.parse(await f.text()); } catch (_) { return msg(out, "El expediente no es JSON.", "error"); }
+  const b = $("#btn-preparar"); b.disabled = true;
+  msg(out, "Abriendo el formulario, rellenando y verificando…", "info");
+  try {
+    const d = await postJSON("/api/expediente/preparar", { perfil: perfilSel.archivo, expediente,
+      autorizado: $("#perfil-autorizado").checked, delay_ms: Number($("#delay").value) || null });
+    const partes = [];
+    if (d.envio_permitido) partes.push("Formulario rellenado y verificado. Revise la ventana y envíe según la modalidad (paso 5).");
+    else partes.push("Forms NO enviará este expediente: " + (d.faltan.length ? "faltan datos (" + d.faltan.join(", ") + "); complételos en la ventana o corrija el expediente." : "hay campos con diferencias."));
+    if (d.avisos.length) partes.push("Avisos: " + d.avisos.join(" "));
+    msg(out, partes.join(" "), d.envio_permitido ? "ok" : "error");
+  } catch (e) {
+    let t = e.message;
+    try { const j = JSON.parse(t); t = j.detalle + (j.cambios ? " Cambios: " + JSON.stringify(j.cambios) : ""); } catch (_) { /* texto normal */ }
+    msg(out, t, "error");
+    cargarPerfilesFormulario();
+  } finally { b.disabled = false; refrescarTrabajo(); }
+});
+
 // ------------------------------------------------------------ inicio
 (async function init() {
   const labs = await api("/api/lab");
@@ -290,7 +469,8 @@ $("#btn-audit").addEventListener("click", async () => {
   $("#hosts-info").textContent = st.allowed_hosts.length ? "Permitidos: " + st.allowed_hosts.join(", ") : "No hay dominios externos permitidos.";
   renderMapping();
   loadProfiles();
-  refrescarEstado(); refrescarOperaciones();
+  refrescarEstado(); refrescarOperaciones(); cargarModalidad(); refrescarTrabajo();
+  setInterval(refrescarTrabajo, 2000);
   setInterval(refrescarEstado, 3000);
   setInterval(refrescarOperaciones, 10000);
 })();

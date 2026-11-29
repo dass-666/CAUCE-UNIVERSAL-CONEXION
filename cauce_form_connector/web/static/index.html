@@ -99,14 +99,79 @@
     <div id="captura"></div>
   </section>
 
-  <!-- 5. Confirmación humana -->
-  <section id="paso-envio">
-    <h2><span class="num">5</span> Confirmación humana</h2>
-    <p>El conector <strong>no envía</strong>. Revise la ventana del navegador y envíe usted mismo, o
-       escriba <code>ENVIAR</code> para que pulse el botón de envío en su nombre.</p>
+  <!-- Perfiles de formulario y expediente de Monitor (E12) -->
+  <section id="paso-perfil">
+    <h2><span class="num">P</span> Expediente con un perfil de formulario aprobado</h2>
+    <p class="ayuda">Camino corto para formularios ya revisados: elija el perfil, cargue el expediente (JSON de Monitor) y
+      pulse «Preparar». Forms rellena y verifica cada campo; el envío sigue la modalidad del paso 5. Un perfil nuevo se
+      importa desde el archivo que descargó en la vista previa, se revisa aquí y se aprueba aquí, sin terminal.</p>
+    <h3>Perfiles guardados</h3>
+    <div id="perfiles-lista"><p class="ayuda">Sin perfiles todavía.</p></div>
     <div class="linea">
-      <input id="frase" placeholder="Escriba ENVIAR para confirmar" autocomplete="off">
-      <button id="btn-enviar" class="peligro">Confirmo el envío</button>
+      <label for="perfil-archivo">Importar perfil revisado (perfil_….json)</label>
+      <input type="file" id="perfil-archivo" accept=".json,application/json">
+      <label><input type="checkbox" id="perfil-reemplazar"> reemplazar si ya existe</label>
+      <button id="btn-perfil-importar">Importar</button>
+    </div>
+    <div id="perfil-msg" class="msg" role="status"></div>
+    <div id="perfil-detalle" hidden>
+      <h3 id="perfil-titulo"></h3>
+      <p id="perfil-estado" class="ayuda"></p>
+      <div id="perfil-campos"></div>
+      <button id="btn-perfil-guardar">Guardar correspondencias</button>
+      <h4>Aprobar este perfil</h4>
+      <p class="ayuda">Al aprobar, Forms abre el formulario sin ventana, comprueba que los campos siguen existiendo y guarda su
+        estructura. Si el formulario cambia después, el perfil pedirá una revisión nueva.</p>
+      <div class="linea">
+        <input id="perfil-revisor" placeholder="Referencia de quien revisó (rev_…)" autocomplete="off">
+        <input id="perfil-confirmar" placeholder="Escriba el nombre del perfil" autocomplete="off">
+        <label><input type="checkbox" id="perfil-autorizado"> tengo autorización por escrito para este sitio</label>
+        <button id="btn-perfil-aprobar" class="peligro">Aprobar</button>
+      </div>
+      <h4>Preparar un expediente</h4>
+      <div class="linea">
+        <label for="expediente-archivo">Expediente (JSON de Monitor)</label>
+        <input type="file" id="expediente-archivo" accept=".json,application/json">
+        <button id="btn-preparar">Preparar expediente</button>
+      </div>
+      <div id="preparar-msg" class="msg" role="status"></div>
+    </div>
+  </section>
+
+  <!-- 5. Envío según la modalidad -->
+  <section id="paso-envio">
+    <h2><span class="num">5</span> Envío</h2>
+    <div class="linea">
+      <label for="modalidad-sel">Modalidad</label>
+      <select id="modalidad-sel">
+        <option value="manual">Manual: usted pulsa el botón del portal</option>
+        <option value="supervisada">Supervisada: Forms rellena y usted confirma con ENVIAR</option>
+        <option value="automatica">Automática (solo portal de laboratorio)</option>
+      </select>
+    </div>
+    <div id="modalidad-msg" class="msg" role="status"></div>
+    <div id="trabajo" class="cuadro" aria-live="polite"></div>
+    <div id="bloque-supervisada">
+      <p>Revise la ventana del navegador y escriba <code>ENVIAR</code> para que Forms pulse el botón de envío en su
+         nombre. Si el relleno tiene diferencias, Forms no envía.</p>
+      <div class="linea">
+        <input id="frase" placeholder="Escriba ENVIAR para confirmar" autocomplete="off">
+        <button id="btn-enviar" class="peligro">Confirmo el envío</button>
+      </div>
+    </div>
+    <div id="bloque-manual" hidden>
+      <p>Forms <strong>no pulsa</strong> el botón. Revise la ventana del navegador y envíe usted mismo. Su envío queda
+         registrado como «resultado desconocido» hasta comprobar el acuse.</p>
+    </div>
+    <div id="bloque-automatica" hidden>
+      <p>Forms rellena, verifica y envía las filas indicadas, una a una, solo en el portal propio de laboratorio. Se
+         detiene ante cualquier diferencia, resultado sin acuse, rechazo del portal, revisión pendiente o problema de red.</p>
+      <div class="linea">
+        <label for="auto-filas">Filas</label><input id="auto-filas" placeholder="p. ej. 1-5" autocomplete="off">
+        <input id="auto-frase" placeholder="Escriba INICIAR AUTOMATICA" autocomplete="off">
+        <button id="btn-auto" class="peligro">Iniciar lote</button>
+        <button id="btn-auto-parar">Detener</button>
+      </div>
     </div>
     <div id="envio-msg" class="msg" role="status"></div>
     <h3>Operaciones de este puesto</h3>

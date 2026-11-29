@@ -314,6 +314,13 @@ def _analizar_formulario(args: argparse.Namespace, settings: Any) -> int:
         print("ATENCIÓN: la página exige intervención humana; el perfil no se podrá aprobar.")
     for a in inf["advertencias"]:
         print(f"Aviso: {a}")
+    et = inf.get("etapas") or {}
+    if et:
+        print("Etapas: " + ("VARIAS (" + "; ".join(et.get("indicios", [])) + ")" if et.get("varias_etapas") else "una sola"))
+    ctl = [c for c in inf.get("controles") or [] if c.get("visible")]
+    if ctl:
+        print("Botones y controles (no se pulsó ninguno): " + ", ".join(f"{c['texto'] or '(sin texto)'} [{c['tipo']}]"
+                                                                        for c in ctl[:20]))
     print("Resultados (no se envió nada):")
     for k, v in rutas.items():
         print(f"  {k}: {v}")

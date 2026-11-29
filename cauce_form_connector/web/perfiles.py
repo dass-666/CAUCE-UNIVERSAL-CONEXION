@@ -1,0 +1,274 @@
+"""E12 · Perfiles de formulario desde la interfaz: importar el perfil descargado de la vista previa, revisar y editar
+correspondencias (campo del formulario ↔ dato del expediente de Monitor), aprobarlo, elegirlo, comprobar si la estructura
+del formulario cambió y preparar un expediente con él en el MISMO puesto de la interfaz (relleno, verificación y envío
+según la modalidad, con el registro de operaciones de siempre).
+
+Reutiliza, sin duplicar: ``puente_monitor.cargar_formulario`` / ``aprobar_perfil`` / ``info_perfil`` /
+``extraer_campos``, ``ProfileStore`` y ``signature.diff_structure``. No toca Monitor ni Network Engine: el expediente es
+un JSON con el modelo plano de Monitor (ficticio en el laboratorio) que la persona elige en la interfaz.
+"""
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+from typing import Any, Optional
+
+from fastapi import HTTPException
+from pydantic import BaseModel
+
+from .. import esquema_monitor as M
+from .. import puente_monitor as P
+from ..config_store import ProfileStore
+from ..signature import diff_structure, structure_signature_v2
+from ..url_policy import UrlNotAllowed, UrlPolicy
+
+_NOMBRE = re.compile(r"^[a-z0-9_]{1,40}$")         # «perfil» dentro del JSON
+_ARCHIVO = re.compile(r"^[a-z0-9_]{1,80}$")        # nombre del archivo (el lanzador guarda perfil_….json)
+MAX_PERFIL_BYTES = 1_000_000
+
+
+class ImportarIn(BaseModel):
+    perfil: dict
+    reemplazar: bool = False
+
+
+class CorrespondenciasIn(BaseModel):
+    campos: dict[str, dict[str, str]]      # {nombre_logico: {"clave": campo de la página, "ruta": dato del expediente}}
+    quitar: list[str] = []
+
+
+class AprobarIn(BaseModel):
+    aprobado_por: str                      # rev_xxx (referencia de quien revisó, sin datos personales)
+    confirmar: str                         # repetir el nombre del perfil
+    autorizado: bool = False               # sitios externos: declaro autorización (además de la lista de dominios)
+
+
+class PrepararIn(BaseModel):
+    perfil: str
+    expediente: dict
+    autorizado: bool = False
+    delay_ms: Optional[int] = None
+
+
+def carpeta(settings: Any) -> Path:
+    d = Path(settings.formularios_dir)
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _ruta(settings: Any, nombre: str) -> Path:
+    if not _ARCHIVO.match(nombre or ""):
+        raise HTTPException(400, "Nombre de perfil no válido.")
+    p = carpeta(settings) / f"{nombre}.json"
+    if not p.exists():
+        raise HTTPException(404, "Perfil no encontrado.")
+    return p
+
+
+def _cargar(settings: Any, nombre: str) -> dict:
+    try:
+        return P.cargar_formulario(_ruta(settings, nombre))
+    except P.ConfigInvalida as exc:
+        raise HTTPException(400, str(exc))
+
+
+def estado(cfg: dict, settings: Any) -> dict:
+    """aprobado | pendiente_revision | requiere_nueva_aprobacion (las correspondencias cambiaron tras aprobarlo)."""
+    info = P.info_perfil(cfg, settings)
+    aprobado_campos = None
+    if info:
+        try:
+            datos = json.loads(ProfileStore(settings.profiles_dir).path_of(cfg["perfil"]).read_text("utf-8"))
+            aprobado_campos = datos["integracion"]["campos"]
+        except (OSError, ValueError, KeyError):
+            aprobado_campos = None
+    if not info:
+        e = "pendiente_revision"
+    elif aprobado_campos != cfg["campos_formulario"] or info.get("equivalencias", {}) != (cfg.get("equivalencias") or {}):
+        e = "requiere_nueva_aprobacion"
+    else:
+        e = "aprobado"
+    return {"estado": e, "aprobado_por": (info or {}).get("aprobado_por"), "firma": (info or {}).get("firma")}
+
+
+def listar(settings: Any) -> list[dict]:
+    out = []
+    for p in sorted(carpeta(settings).glob("*.json")):
+        if not _ARCHIVO.match(p.stem):
+            continue
+        try:
+            cfg = P.cargar_formulario(p)
+        except P.ConfigInvalida:
+            try:
+                raw = json.loads(p.read_text("utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(raw, dict):
+                continue
+            out.append({"archivo": p.stem, "perfil": raw.get("perfil"), "nombre": raw.get("nombre"), "url": raw.get("url"),
+                        "estado": "no_valido", "campos": len(raw.get("campos_formulario") or {})})
+            continue
+        out.append({"archivo": p.stem, "perfil": cfg["perfil"], "nombre": cfg.get("nombre"), "url": cfg["url"],
+                    "campos": len(cfg["campos_formulario"]), **estado(cfg, settings)})
+    return out
+
+
+def detalle(settings: Any, nombre: str) -> dict:
+    cfg = _cargar(settings, nombre)
+    pend = {x.get("nombre_logico"): x for x in ((cfg.get("_borrador") or {}).get("pendientes_revision") or [])}
+    campos = [{"logico": l, "clave": cfg["campos_formulario"][l], "ruta": cfg["campos_expediente"][l],
+               "equivalencia": l in (cfg.get("equivalencias") or {}), "formato_fecha": (cfg.get("formatos_fecha") or {}).get(l),
+               "pendiente": l in pend} for l in cfg["campos_formulario"]]
+    return {"archivo": nombre, "perfil": cfg["perfil"], "formulario_id": cfg["formulario_id"], "nombre": cfg.get("nombre"),
+            "url": cfg["url"], "campos": campos,
+            "pendientes_revision": [x for x in pend.values() if x.get("nombre_logico") not in cfg["campos_formulario"]],
+            "rutas_expediente": sorted(M.ESQUEMA) + [P.MANUAL], **estado(cfg, settings)}
+
+
+def importar(settings: Any, body: ImportarIn) -> dict:
+    texto = json.dumps(body.perfil, ensure_ascii=False)
+    if len(texto.encode("utf-8")) > MAX_PERFIL_BYTES:
+        raise HTTPException(400, "Perfil demasiado grande.")
+    nombre = str(body.perfil.get("perfil") or "")
+    if not _NOMBRE.match(nombre):
+        raise HTTPException(400, "El perfil no tiene un nombre válido («perfil»: minúsculas, dígitos y guion bajo).")
+    destino = carpeta(settings) / f"{nombre}.json"
+    tmp = destino.with_suffix(".importando")
+    tmp.write_text(json.dumps(body.perfil, ensure_ascii=False, indent=2), "utf-8")
+    try:
+        P.cargar_formulario(tmp)
+        UrlPolicy.load(settings.allowed_hosts_file).check(body.perfil["url"], True)   # dominio en la lista
+    except P.ConfigInvalida as exc:
+        tmp.unlink(missing_ok=True)
+        raise HTTPException(400, str(exc))
+    except UrlNotAllowed as exc:
+        tmp.unlink(missing_ok=True)
+        raise HTTPException(403, f"El dominio del perfil no está autorizado en este puesto: {exc}")
+    if destino.exists() and not body.reemplazar:
+        tmp.unlink(missing_ok=True)
+        raise HTTPException(409, "Ya existe un perfil con ese nombre. Marque «reemplazar» para sustituirlo (tendrá que "
+                                 "aprobarlo de nuevo si cambió).")
+    tmp.replace(destino)
+    return detalle(settings, nombre)
+
+
+def corregir(settings: Any, nombre: str, body: CorrespondenciasIn) -> dict:
+    """Cambiar o quitar correspondencias. Cualquier cambio deja el perfil pendiente de (nueva) aprobación."""
+    p = _ruta(settings, nombre)
+    raw = json.loads(p.read_text("utf-8"))
+    rutas_ok = set(M.ESQUEMA) | {P.MANUAL}
+    for l, v in body.campos.items():
+        if not re.fullmatch(r"[a-z][a-z0-9_]{0,39}", l) or not isinstance(v, dict):
+            raise HTTPException(400, f"Nombre lógico no válido: {l}")
+        clave, ruta = str(v.get("clave") or ""), str(v.get("ruta") or "")
+        if not clave or len(clave) > 200:
+            raise HTTPException(400, f"Falta el campo del formulario de «{l}».")
+        if ruta not in rutas_ok and not P._FUENTE.fullmatch(ruta):
+            raise HTTPException(400, f"Dato del expediente no válido para «{l}»: {ruta}")
+        raw["campos_formulario"][l] = clave
+        raw["campos_expediente"][l] = ruta
+    for l in body.quitar:
+        raw["campos_formulario"].pop(l, None)
+        raw["campos_expediente"].pop(l, None)
+        (raw.get("equivalencias") or {}).pop(l, None)
+        (raw.get("formatos_fecha") or {}).pop(l, None)
+    if not raw["campos_formulario"]:
+        raise HTTPException(400, "El perfil debe conservar al menos una correspondencia.")
+    if len(set(raw["campos_formulario"].values())) != len(raw["campos_formulario"]):
+        raise HTTPException(400, "Dos datos no pueden ir al mismo campo del formulario.")
+    tmp = p.with_suffix(".editando")
+    tmp.write_text(json.dumps(raw, ensure_ascii=False, indent=2), "utf-8")
+    try:
+        P.cargar_formulario(tmp)
+    except P.ConfigInvalida as exc:
+        tmp.unlink(missing_ok=True)
+        raise HTTPException(400, str(exc))
+    tmp.replace(p)
+    return detalle(settings, nombre)
+
+
+def aprobar(settings: Any, nombre: str, body: AprobarIn) -> dict:
+    if body.confirmar != nombre:
+        raise HTTPException(400, f"Para aprobar escriba exactamente el nombre del perfil: {nombre}")
+    cfg = _cargar(settings, nombre)
+    try:
+        info = P.aprobar_perfil(cfg, settings, aprobado_por=body.aprobado_por, autorizado=body.autorizado)
+    except UrlNotAllowed as exc:
+        raise HTTPException(403, f"URL no autorizada: {exc}")
+    except P.ConfigInvalida as exc:
+        raise HTTPException(409, str(exc))
+    except ValueError as exc:            # campos que ya no existen en la página
+        raise HTTPException(409, f"No se aprueba: {exc}")
+    raw_p = _ruta(settings, nombre)
+    raw = json.loads(raw_p.read_text("utf-8"))
+    if isinstance(raw.get("_borrador"), dict):
+        raw["_borrador"]["estado"] = "aprobado"
+        raw["_borrador"]["aprobado_por"] = body.aprobado_por
+        raw_p.write_text(json.dumps(raw, ensure_ascii=False, indent=2), "utf-8")
+    return {"perfil": info["perfil"], "perfil_sha256": info["perfil_sha256"], "firma": info["firma"],
+            "equivalencias": info["equivalencias"], **detalle(settings, nombre)}
+
+
+def comparar_estructura(analisis: Any, settings: Any, cfg: dict) -> dict:
+    """Firma actual frente a la aprobada; con los cambios por campo (sin etiquetas ni valores)."""
+    info = P.info_perfil(cfg, settings)
+    if not info:
+        return {"aprobado": False, "coincide": None, "cambios": None}
+    actual = structure_signature_v2(analisis.all_fields)
+    if actual == info["firma"]:
+        return {"aprobado": True, "coincide": True, "cambios": None}
+    guardado = json.loads(ProfileStore(settings.profiles_dir).path_of(cfg["perfil"]).read_text("utf-8"))
+    return {"aprobado": True, "coincide": False, "cambios": diff_structure(guardado["fields"], analisis.all_fields)}
+
+
+def preparar(ws: Any, body: PrepararIn, rellenar) -> dict:
+    """Expediente + perfil APROBADO → formulario rellenado y verificado en el navegador del puesto. No envía: el envío
+    sigue la modalidad activa (manual, supervisada con ENVIAR o lote automático) y el registro de operaciones."""
+    settings = ws.settings
+    cfg = _cargar(settings, body.perfil)
+    st = estado(cfg, settings)
+    if st["estado"] != "aprobado":
+        raise HTTPException(409, "El perfil no está aprobado (o cambió desde su aprobación): revíselo y apruébelo antes "
+                                 "de preparar expedientes.")
+    avisos = list(M.validar_expediente(body.expediente))
+    info = P.info_perfil(cfg, settings)
+    cfg = {**cfg, "equivalencias": info.get("equivalencias") or cfg.get("equivalencias") or {},
+           "formatos_fecha": info.get("formatos_fecha") or cfg.get("formatos_fecha") or {}}
+    if any(r == P.MANUAL for r in cfg["campos_expediente"].values()):
+        avisos.append("El perfil tiene campos de captura manual: los escribe la persona en la ventana.")
+    valores, faltan = P.extraer_campos(body.expediente, cfg)
+    policy = UrlPolicy.load(settings.allowed_hosts_file)
+    try:
+        url = policy.check(cfg["url"], body.autorizado)
+    except UrlNotAllowed as exc:
+        raise HTTPException(403, f"URL no autorizada: {exc}")
+    s = ws.browser()
+
+    def abrir():
+        s.open_url(url, policy.guard(body.autorizado))
+        return s.inspect()
+    with ws.lock:
+        analisis = ws.worker.run(abrir)
+    ws.analysis = analisis
+    if analisis.safety.blocked:
+        raise HTTPException(409, "La página exige intervención humana (CAPTCHA o uso humano): Forms no la rellena.")
+    est = comparar_estructura(analisis, settings, cfg)
+    if est["coincide"] is False:
+        raise HTTPException(409, json.dumps({"detalle": "La estructura del formulario cambió desde que se aprobó el perfil: "
+                                             "analícelo de nuevo, revise y apruebe otra vez.",
+                                             "cambios": est["cambios"]}, ensure_ascii=False))
+    ws.rows = [dict(valores)]
+    mapping = {cfg["campos_formulario"][l]: l for l in valores}
+    rep = rellenar(mapping, 0, body.delay_ms, False)
+    if faltan:
+        # Datos que el expediente no trae: la persona los completa. Sin ellos no hay envío por Forms.
+        s.relleno_ok = False
+        ws.ultimo_relleno = dict(ws.ultimo_relleno or {}, ok=False, faltan=faltan)
+    from ..operaciones import es_campo_referencia
+    # referencia estable: el valor que va a un campo de expediente del formulario (o un nombre lógico de ese tipo)
+    ref = next((str(v) for l, v in valores.items() if es_campo_referencia(cfg["campos_formulario"][l]) or
+                es_campo_referencia(l)), None)
+    ws.expediente_actual = {"perfil": cfg["perfil"], "referencia": ref, "faltan": faltan}
+    return {"report": rep, "faltan": faltan, "avisos": avisos, "perfil": cfg["perfil"], "estructura": est,
+            "envio_permitido": bool(rep["ok"]) and not faltan}

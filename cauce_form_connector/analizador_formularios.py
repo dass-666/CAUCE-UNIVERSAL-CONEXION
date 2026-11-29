@@ -192,6 +192,42 @@ def _nombre_logico(f: FieldDescriptor, usados: set[str]) -> str:
 
 
 # --------------------------------------------------------------------------- análisis (navegador)
+# E12: botones y controles que NO son de envío (siguiente, atrás, añadir…) e indicios de formulario por etapas.
+# Solo LECTURA del DOM: ni clics ni teclas.
+CONTROLES_JS = r"""() => {
+  const vis = (e) => { const r = e.getBoundingClientRect(); const cs = getComputedStyle(e);
+    return r.width > 0 && r.height > 0 && cs.visibility !== 'hidden' && cs.display !== 'none'; };
+  const txt = (e) => ((e.innerText || e.value || e.getAttribute('aria-label') || e.title || '') + '').replace(/\s+/g, ' ').trim().slice(0, 60);
+  const norm = (t) => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  const tipo = (e, t) => {
+    const n = norm(t);
+    const sub = (e.tagName === 'BUTTON' && (e.type || 'submit') === 'submit' && e.form) || (e.tagName === 'INPUT' && ['submit', 'image'].includes(e.type));
+    if (/siguiente|continuar|avanzar|next|^>+$|›|»/.test(n)) return 'siguiente';
+    if (/anterior|atras|regresar|volver|back|previous|^<+$|‹|«/.test(n)) return 'atras';
+    if (/anadir|agregar|add|^\+$|nuevo|nueva/.test(n)) return 'anadir';
+    if (/eliminar|borrar|quitar|remove|delete/.test(n)) return 'eliminar';
+    if (e.tagName === 'INPUT' && e.type === 'reset' || /limpiar|reset/.test(n)) return 'limpiar';
+    if (sub || /enviar|submit|guardar|registrar|confirmar|finalizar|terminar/.test(n)) return 'envio';
+    return 'otro';
+  };
+  const els = [...document.querySelectorAll('button, input[type=button], input[type=submit], input[type=reset], input[type=image], [role=button], a.btn, a.button')];
+  const controles = els.slice(0, 80).map((e) => { const t = txt(e); return {texto: t, tipo: tipo(e, t), visible: vis(e),
+    deshabilitado: !!(e.disabled || e.getAttribute('aria-disabled') === 'true'), etiqueta: e.tagName.toLowerCase()}; });
+  const body = norm(document.body ? document.body.innerText.slice(0, 20000) : '');
+  const indicios = [];
+  const m = body.match(/(paso|etapa|step)\s*(\d+)\s*(de|of|\/)\s*(\d+)/);
+  if (m) indicios.push(`texto «${m[0]}»`);
+  if (document.querySelector('[aria-current="step"]')) indicios.push('aria-current="step"');
+  if (document.querySelector('[class*="wizard"], [class*="stepper"], [class*="progressbar"], ol.steps, .steps, [data-step]')) indicios.push('componente de pasos');
+  const bloques = [...document.querySelectorAll('form fieldset, form section, form [data-step], form .step, form .tab-pane')];
+  const ocultos = bloques.filter((b) => !vis(b) && b.querySelector('input, select, textarea')).length;
+  if (ocultos) indicios.push(`${ocultos} bloque(s) con campos ocultos`);
+  if (controles.some((c) => c.tipo === 'siguiente' && c.visible)) indicios.push('botón «siguiente»');
+  return {controles, etapas: {varias_etapas: indicios.length > 0, indicios, bloques_visibles: bloques.length - ocultos,
+          bloques_ocultos: ocultos, paso: m ? +m[2] : null, total: m ? +m[4] : null}};
+}"""
+
+
 def analizar_url(url: str, *, autorizado: bool, settings: Optional[Settings] = None,
                  expediente: Optional[dict] = None, nombre: str = "", sondeo: str = "pasivo") -> dict:
     """Abre la URL autorizada UNA vez, sin ventana, la inspecciona y devuelve el informe completo.
@@ -209,6 +245,10 @@ def analizar_url(url: str, *, autorizado: bool, settings: Optional[Settings] = N
         s.open_url(url_ok, policy.guard(autorizado))
         analisis = s.inspect()
         extra = s.page.evaluate(EXTRA_JS, [f.selector for f in analisis.all_fields])
+        try:
+            controles = s.page.evaluate(CONTROLES_JS)
+        except Exception:  # noqa: BLE001
+            controles = {"controles": [], "etapas": {"varias_etapas": False, "indicios": ["no_legible"]}}
         extra["pagina"]["mutaciones_al_cargar"] = s.last_settle_changes
         extra["pagina"]["navegaciones_bloqueadas"] = s.blocked_requests
         explicaciones: list = []
@@ -235,6 +275,12 @@ def analizar_url(url: str, *, autorizado: bool, settings: Optional[Settings] = N
     inf = construir_informe(analisis, extra, url_ok, expediente=expediente, estatico=estatico, nombre=nombre)
     inf["_diagnostico_controles"] = dict(diagnostico, url=inf["url"])       # se guarda en un archivo aparte
     inf["seguridad_analisis"] = seguridad
+    inf["controles"] = controles["controles"]
+    inf["etapas"] = controles["etapas"]
+    if controles["etapas"].get("varias_etapas"):
+        inf["advertencias"].append("Formulario de VARIAS ETAPAS (" + "; ".join(controles["etapas"]["indicios"]) + "): solo se "
+                                   "analizó la etapa visible. Las siguientes aparecen al avanzar, que el análisis de solo "
+                                   "lectura no hace (no pulsa «siguiente»).")
     inf["perfil_borrador"]["sondeo"] = sondeo       # al aprobar se comprueba la página del mismo modo
     if seguridad["controles_alterados"]:
         inf["advertencias"].insert(0, "ATENCIÓN: la comprobación con clic cambió el valor de un control ("

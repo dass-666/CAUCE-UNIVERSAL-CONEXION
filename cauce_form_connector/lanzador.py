@@ -78,6 +78,7 @@ def entorno(datos: Path) -> dict[str, str]:
     env.update({
         "CAUCE_ALLOWED_HOSTS_FILE": str(datos / "config" / "allowed_hosts.json"),
         "CAUCE_PROFILES_DIR": str(datos / "perfiles"),
+        "CAUCE_FORMULARIOS_DIR": str(datos / "formularios"),   # los mismos que usa «Preparar» del lanzador
         "CAUCE_AUDIT_PATH": str(datos / "logs" / "audit.jsonl"),
         "CAUCE_STATE_DIR": str(datos / "estado"),
         "CAUCE_FUENTES_DIR": str(datos / "fuentes"),      # fuentes de identificadores configuradas por la persona

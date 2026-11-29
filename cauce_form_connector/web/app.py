@@ -21,6 +21,8 @@ from ..config_store import ProfileStore
 from ..data_adapter import DataError, columns_of, load_data
 from ..engine import fill_form
 from ..envio import _publica, enviar_protegido, situacion, verificar_operacion
+from .. import modalidades as MOD
+from . import perfiles as PF
 from ..html_analyzer import analyze_html
 from ..matcher import apply_manual, match_fields
 from ..models import AnalysisResult, Mapping
@@ -58,6 +60,18 @@ class SubmitIn(BaseModel):
     phrase: str
 
 
+class ModalidadIn(BaseModel):
+    modalidad: str                  # manual | supervisada | automatica
+
+
+class AutoIn(BaseModel):
+    mapping: dict[str, Optional[str]]
+    filas: list[int]
+    frase: str                      # la persona escribe INICIAR AUTOMATICA una vez para el lote
+    delay_ms: Optional[int] = None
+    form_key: Optional[str] = None
+
+
 class ProfileIn(BaseModel):
     name: str
     mapping: dict[str, Optional[str]]
@@ -82,6 +96,10 @@ class Workspace:
         self.destino_rellenado: Optional[str] = None  # identidad común de ese relleno (formulario + campos escritos)
         self.destino_v1_rellenado: Optional[str] = None  # la misma, versión 1 (para registros anteriores)
         self.lock = threading.Lock()
+        self.modalidad = MOD.SUPERVISADA            # por defecto: Forms rellena y la persona confirma con ENVIAR
+        self.ultimo_relleno: Optional[dict] = None  # resumen del último relleno (sin valores) para la interfaz
+        self.auto = MOD.EstadoAutomatica()
+        self.expediente_actual: Optional[dict] = None  # expediente preparado con un perfil aprobado (sin valores)
         # Bloque C: registro durable de operaciones confirmadas (antes del clic, en disco)
         self.registro = RegistroOperaciones(settings.data_dir, dueno=True)
         for ev in self.registro.eventos:
@@ -337,25 +355,34 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         for m in final:
             if m.status in ("manual", "ignorado"):
                 ws.audit.log("mapping_override", field_key=m.field_key, column=m.column, mapping_status=m.status)
-        s = ws.session
+        ws.expediente_actual = None            # relleno desde la hoja de datos, no desde un perfil
+        return {"report": rellenar(body.mapping, body.row_index, body.delay_ms, body.reload_first, body.form_key)}
 
-        mapa = dict(body.mapping)          # fill_form le añade los campos aparecidos durante el relleno
+    def rellenar(mapping: dict, row_index: int, delay_ms: Optional[int], reload_first: bool,
+                 form_key: Optional[str] = None) -> dict[str, Any]:
+        """Relleno + verificación de una fila (lo usan /api/fill y la preparación de un expediente con perfil)."""
+        row = ws.rows[row_index]
+        s = ws.session
+        mapa = dict(mapping)          # fill_form le añade los campos aparecidos durante el relleno
 
         def job():
-            if body.reload_first:
+            if reload_first:
                 s.reload_source()
-            rep = fill_form(s, mapa, row, delay_ms=body.delay_ms, audit=ws.audit, form_key=body.form_key)
-            return rep, s.page.url
+            rep = fill_form(s, mapa, row, delay_ms=delay_ms, audit=ws.audit, form_key=form_key)
+            return rep, s.page.url, MOD.portal_info(s.page)
 
+        if ws.auto.en_marcha:
+            raise HTTPException(409, "Hay un lote automático en marcha: deténgalo antes de rellenar a mano.")
         with ws.lock:
-            report, url_rellenada = ws.worker.run(job)
-            ws.fila_rellenada = body.row_index
+            report, url_rellenada, portal = ws.worker.run(job)
+            ws.ultimo_relleno = MOD.resumen_relleno(report, row_index, portal)
+            ws.fila_rellenada = row_index
             # identidad común del expediente (la misma que calcula `preparar`): formulario + campo → valor escrito
             escrito = {r.field_key: row.get(mapa.get(r.field_key) or "", "")
                        for r in report.results if r.method != "omitido" and mapa.get(r.field_key)}
             ws.destino_rellenado = ws.registro.destino(url_rellenada, escrito)
             ws.destino_v1_rellenado = ws.registro.destino_v1(url_rellenada, escrito)
-        return {"report": report.to_dict()}
+        return report.to_dict()
 
     @app.post("/api/submit")
     def submit(body: SubmitIn) -> dict[str, Any]:
@@ -365,6 +392,12 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         if not ws.lock.acquire(timeout=0.5):
             raise HTTPException(409, "Ya hay un envío en marcha: espere su resultado. No se envía otra vez.")
         try:
+            if ws.modalidad == MOD.MANUAL:
+                raise HTTPException(409, "Modalidad manual: Forms no pulsa el botón. Revise la ventana del navegador y "
+                                         "envíe usted mismo (el envío queda registrado para comprobar el acuse).")
+            if ws.modalidad == MOD.AUTOMATICA:
+                raise HTTPException(409, "Modalidad automática: los envíos los hace el lote automático. Cambie a "
+                                         "«supervisada» para confirmar un expediente con ENVIAR.")
             if ws.fila_rellenada is None or not 0 <= ws.fila_rellenada < len(ws.rows):
                 raise HTTPException(403, "No hay un relleno revisado pendiente de envío (aprobación de un solo uso).")
             huella = ws.registro.huella(ws.rows[ws.fila_rellenada])
@@ -378,6 +411,81 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
             raise HTTPException(404, str(exc))
         finally:
             ws.lock.release()
+
+    # ------------------------------------------------------------- modalidades
+    @app.get("/api/modalidad")
+    def modalidad() -> dict[str, Any]:
+        return MOD.describir(ws)
+
+    @app.post("/api/modalidad")
+    def cambiar_modalidad(body: ModalidadIn) -> dict[str, Any]:
+        try:
+            MOD.cambiar(ws, body.modalidad)
+        except PermissionError as exc:
+            raise HTTPException(403, str(exc))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        ws.audit.log("modalidad_cambiada", codigo=ws.modalidad)
+        return MOD.describir(ws)
+
+    @app.get("/api/trabajo")
+    def trabajo() -> dict[str, Any]:
+        """Lo que la persona necesita ver sin abrir archivos: modalidad, expediente en curso, relleno y acuse."""
+        return MOD.trabajo(ws)
+
+    @app.post("/api/auto/iniciar")
+    def auto_iniciar(body: AutoIn) -> dict[str, Any]:
+        try:
+            MOD.iniciar_automatica(ws, body.mapping, body.filas, body.frase, body.delay_ms, body.form_key)
+        except PermissionError as exc:
+            raise HTTPException(403, str(exc))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        return ws.auto.publico()
+
+    @app.get("/api/auto/estado")
+    def auto_estado() -> dict[str, Any]:
+        return ws.auto.publico()
+
+    @app.post("/api/auto/detener")
+    def auto_detener() -> dict[str, Any]:
+        ws.auto.pedir_parada("detenida_por_la_persona")
+        return ws.auto.publico()
+
+    # ------------------------------------------------------- perfiles de formulario (E12)
+    @app.get("/api/perfiles-formulario")
+    def perfiles_formulario() -> list[dict[str, Any]]:
+        return PF.listar(ws.settings)
+
+    @app.post("/api/perfiles-formulario/importar")
+    def perfil_importar(body: PF.ImportarIn) -> dict[str, Any]:
+        r = PF.importar(ws.settings, body)
+        ws.audit.log("perfil_formulario_importado", codigo=r["perfil"])
+        return r
+
+    @app.get("/api/perfiles-formulario/{nombre}")
+    def perfil_detalle(nombre: str) -> dict[str, Any]:
+        return PF.detalle(ws.settings, nombre)
+
+    @app.post("/api/perfiles-formulario/{nombre}/correspondencias")
+    def perfil_corregir(nombre: str, body: PF.CorrespondenciasIn) -> dict[str, Any]:
+        r = PF.corregir(ws.settings, nombre, body)
+        ws.audit.log("perfil_formulario_corregido", codigo=r["perfil"], count=len(body.campos) + len(body.quitar))
+        return r
+
+    @app.post("/api/perfiles-formulario/{nombre}/aprobar")
+    def perfil_aprobar(nombre: str, body: PF.AprobarIn) -> dict[str, Any]:
+        r = PF.aprobar(ws.settings, nombre, body)
+        ws.audit.log("perfil_formulario_aprobado", codigo=r["perfil"])
+        return r
+
+    @app.post("/api/expediente/preparar")
+    def expediente_preparar(body: PF.PrepararIn) -> dict[str, Any]:
+        if ws.auto.en_marcha:
+            raise HTTPException(409, "Hay un lote automático en marcha: deténgalo antes de preparar un expediente.")
+        r = PF.preparar(ws, body, rellenar)
+        ws.audit.log("expediente_preparado", codigo=r["perfil"], ok=r["envio_permitido"], count=len(r["faltan"]))
+        return r
 
     @app.get("/api/screenshot")
     def screenshot() -> FileResponse:
