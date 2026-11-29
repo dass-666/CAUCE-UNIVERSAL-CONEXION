@@ -123,7 +123,10 @@ def activar(settings: Any) -> Path:
         _actual = d
         for k in ("TEMP", "TMP", "TMPDIR"):
             os.environ[k] = str(d)
-        tempfile.tempdir = None                     # Python vuelve a leer TMPDIR/TEMP
+        # Fijado explícitamente: si se dejara en None, Python lo «descubriría» de nuevo leyendo TEMP justo cuando un
+        # navegador arranca con TEMP en SU subcarpeta (que se borra al cerrarlo), y openpyxl y compañía fallarían
+        # después con PermissionError/FileNotFoundError (hallazgo de la CI de Windows).
+        tempfile.tempdir = str(d)
         barrer_huerfanas(settings)
         atexit.register(liberar)
         return d
@@ -150,6 +153,7 @@ class entorno_temporal:
 
     def __enter__(self):
         self._lock.acquire()
+        self.tempdir_antes = tempfile.tempdir
         self.antes = {k: os.environ.get(k) for k in ("TEMP", "TMP", "TMPDIR")}
         for k in self.antes:
             os.environ[k] = str(self.d)
@@ -162,6 +166,7 @@ class entorno_temporal:
                     os.environ.pop(k, None)
                 else:
                     os.environ[k] = v
+            tempfile.tempdir = self.tempdir_antes
         finally:
             self._lock.release()
 

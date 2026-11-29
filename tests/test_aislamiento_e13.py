@@ -57,6 +57,12 @@ def test_chromium_usa_su_carpeta_propia_y_se_borra_al_cerrar(tmp_path):
         b.page.set_content("<input id=x>")
         assert any(x.name.startswith("playwright") for x in d.iterdir()), list(d.iterdir())   # perfil de Chromium aquí
     assert not d.exists()
+    # Python sigue usando la carpeta del PROCESO, no la del navegador ya borrada (hallazgo de la CI de Windows:
+    # openpyxl fallaba después de cerrar un navegador)
+    import tempfile
+    assert Path(tempfile.gettempdir()) == temporales.actual()
+    with tempfile.NamedTemporaryFile() as f:
+        f.write(b"x")
 
 
 @pytest.mark.browser
