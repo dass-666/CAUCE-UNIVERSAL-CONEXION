@@ -76,3 +76,20 @@ expediente preparado o, en el lote automático, del campo de expediente de la fi
 - Ejecutar `comprobar-cuenta` como la cuenta real del conector en la MSI, con las rutas de Monitor. Lo hace el hilo de
   la MSI.
 - `puede_lanzar()`, ACL, cortafuegos y firma del resultado A1–A11 están en Monitor. La firma requiere a una persona.
+
+## 7. Salida a Internet por el proxy autenticado de Monitor (`proxy_salida.py`)
+- Si existe `CAUCE_PROXY_URL` (solo `http://127.0.0.1:<puerto>` o `localhost`; cualquier otra forma se rechaza),
+  `BrowserSession` lanza Chromium con `proxy={"server": URL, "username": "cauce", "password": clave,
+  "bypass": "127.0.0.1,localhost"}`. Lo local (portal de laboratorio, API de Monitor, Network Engine) no pasa por él.
+- La clave llega en `CAUCE_PROXY_CLAVE` o, en `preparar`, en la PRIMERA LÍNEA de stdin (el resto es la solicitud de
+  siempre). Se retira del entorno al leerla, antes de arrancar el controlador de Playwright, y no está en `Settings`,
+  registros, auditoría ni respuestas.
+- Falla cerrado: con `CAUCE_PROXY_URL` y sin clave no se abre ningún navegador; `preparar` termina con código 1 y
+  `PROXY_NO_DISPONIBLE` en stderr.
+- Python: las únicas peticiones HTTP propias (acuse del portal propio en `envio.py` y Network Engine) son a direcciones
+  locales y sin el proxy del sistema. Una petición futura a un host externo debe usar `proxy_salida.abridor_externo()`,
+  que sin proxy autenticado no la hace.
+- El contrato con Monitor y Network Engine no cambia: sin `CAUCE_PROXY_URL`, todo se comporta como antes.
+- Pruebas (`tests/test_proxy_salida_e13.py`), con un proxy de prueba local que exige Basic `cauce:<clave>`:
+  un dominio autorizado carga por HTTP y por CONNECT/HTTPS, uno no autorizado falla, lo local no pasa por el proxy,
+  sin clave no arranca, y la clave no aparece en disco ni en la salida.

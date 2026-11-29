@@ -210,15 +210,20 @@ class BrowserSession:
             return self
         from playwright.sync_api import sync_playwright
 
-        from . import temporales
+        from . import proxy_salida, temporales
+        # Antes de arrancar Playwright: con proxy configurado y sin clave, ProxyNoDisponible (no se abre nada); y leer
+        # la clave la retira del entorno, así el controlador y Chromium no la heredan.
+        proxy = proxy_salida.para_chromium()
+        kwargs: dict[str, Any] = {"headless": self.headless}
+        if self.settings.browser_path:
+            kwargs["executable_path"] = self.settings.browser_path
+        if proxy is not None:
+            kwargs["proxy"] = proxy
         # Perfil de Chromium y temporales en una carpeta propia de ESTE navegador (se borra al cerrarlo; si el proceso
         # muere, la barre el siguiente arranque de Forms).
         self._tmp = temporales.para_sesion(self.settings)
         with temporales.entorno_temporal(self._tmp):
             self._pw = sync_playwright().start()
-        kwargs: dict[str, Any] = {"headless": self.headless}
-        if self.settings.browser_path:
-            kwargs["executable_path"] = self.settings.browser_path
         self._browser = self._pw.chromium.launch(**kwargs)
         self._browser.on("disconnected", lambda _b: self._avisar_cierre())
         self._new_context()
