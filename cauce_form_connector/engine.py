@@ -90,6 +90,7 @@ def fill_form(session: BrowserSession, mapping: dict[str, Optional[str]], row: d
             try:
                 out = typer.apply(f, value)
                 res.method, res.keystrokes = out["method"], out["keystrokes"]
+                res.focus_retries = typer.reintentos_por_foco if out["method"] == "teclado_secuencial" else 0
                 res.expected = out["applied"]
                 if out.get("insert_text_fallbacks"):
                     res.detail = (f"{out['insert_text_fallbacks']} carácter(es) enviados con insertText "
@@ -97,12 +98,15 @@ def fill_form(session: BrowserSession, mapping: dict[str, Optional[str]], row: d
                 verify_field(session.page, f, res, out["applied"])
             except FillError as exc:
                 res.status, res.detail = "error", str(exc)
+                res.focus_retries = typer.reintentos_por_foco
             except Exception as exc:  # error de Playwright: campo tapado, desaparecido, etc.
                 res.status, res.detail = "error", f"{type(exc).__name__}: {str(exc).splitlines()[0][:200]}"
             done[f.key] = res
             progressed = True
             audit.log("field_filled", field_key=f.key, type=f.type, method=res.method,
-                      status=res.status, chars=res.keystrokes)
+                      status=res.status, chars=res.keystrokes, focus_retries=res.focus_retries)
+            if res.focus_retries:
+                audit.log("field_focus_lost", field_key=f.key, status=res.status, focus_retries=res.focus_retries)
             if f.type in CHOICE_TYPES:
                 if session.settle() > 0:
                     rescan = True
@@ -120,6 +124,10 @@ def fill_form(session: BrowserSession, mapping: dict[str, Optional[str]], row: d
         if res.method != "omitido" and key in final_fields:
             verify_field(session.page, final_fields[key], res, res.expected)
 
+    for res in done.values():           # que se vea en el informe aunque la verificación reescriba el detalle
+        if res.focus_retries and res.status != "error":
+            aviso = "se reescribió tras perder el foco"
+            res.detail = f"{res.detail}; {aviso}" if res.detail and aviso not in res.detail else (res.detail or aviso)
     late_keys = {r.field_key for r in late_pending}
     report.results = list(done.values()) + [r for r in late_pending if r.field_key not in done]
     report.confirmations = check_confirmations(list(all_fields.values()), done)

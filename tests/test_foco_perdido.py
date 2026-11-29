@@ -52,3 +52,25 @@ def test_sin_robo_de_foco_no_cambia_nada(session, lab_url):
     t = SequentialTyper(session.page, delay_ms=0)
     t.type_text(_campo(), VALOR)
     assert session.page.input_value("#nombre") == VALOR and t.reintentos_por_foco == 0
+
+
+def test_reescritura_por_foco_llega_al_informe_y_a_la_auditoria(session, lab_url, tmp_path):
+    """Regresión (demo E12): `reintentos_por_foco` se quedaba en el escritor y no se veía en el informe ni en la auditoría."""
+    import json
+
+    from cauce_form_connector.audit import AuditLog
+    from cauce_form_connector.engine import fill_form
+
+    session.open_url(lab_url("01_tradicional.html"))
+    session.page.evaluate(ROBAR_FOCO_JS, 1)
+    audit = AuditLog(str(tmp_path / "audit.jsonl"))
+    clave = next(f.key for f in session.inspect().all_fields if f.name == "nombre")
+    rep = fill_form(session, {clave: "nombre"}, {"nombre": VALOR}, delay_ms=0, audit=audit)
+    r = next(x for x in rep.results if x.field_key == clave)
+    assert r.status in ("ok", "ok_normalizado") and r.focus_retries == 1
+    assert "se reescribió tras perder el foco" in r.detail
+    assert rep.to_dict()["results"][0]["focus_retries"] == 1
+    eventos = [json.loads(l) for l in (tmp_path / "audit.jsonl").read_text("utf-8").splitlines()]
+    assert any(e["event"] == "field_focus_lost" and e["field_key"] == clave and e["focus_retries"] == 1 for e in eventos)
+    assert any(e["event"] == "field_filled" and e.get("focus_retries") == 1 for e in eventos)
+    assert VALOR not in (tmp_path / "audit.jsonl").read_text("utf-8")      # sin valores en la auditoría

@@ -157,6 +157,7 @@ class FieldResult:
     page_error: str = ""     # mensaje de error visible que la página asoció al campo
     detail: str = ""
     discovered_late: bool = False
+    focus_retries: int = 0   # veces que se reescribió el campo porque la página perdió el foco al teclear
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

@@ -71,6 +71,21 @@ sin valores).
 **Contrato con Monitor y Network Engine: sin cambios.** El expediente se lee con el modelo plano que ya existía
 (`esquema_monitor`). Forms solo añade rutas y campos a su propia API local.
 
+### Correcciones tras la demo automatizada en la MSI (sobre c3a1acd)
+- **Seguridad, perfil aprobado reemplazado.** Si se reemplazaba un perfil aprobado cambiando solo una ruta del
+  expediente (p. ej. «correo» leyendo el nombre), seguía apareciendo como «aprobado». Ahora, al aprobar, se guarda la
+  huella de `campos_formulario`, `campos_expediente`, `equivalencias` y `formatos_fecha` en
+  `formularios/.aprobaciones/` (fuera del archivo del perfil, para que una importación no pueda traer su propia
+  aprobación). Esa huella queda ligada al `perfil_sha256` aprobado. Con cualquier diferencia el perfil pasa a
+  «requiere_nueva_aprobacion» y «Preparar» responde 409.
+  - Consecuencia: un perfil aprobado fuera de la interfaz (con el lanzador o la terminal) aparece en la interfaz como
+    «requiere nueva aprobación» hasta que alguien lo revise y lo apruebe aquí.
+- **Interfaz.** Había dos elementos con `id="perfil-msg"`, y los mensajes de la sección P salían en el paso 3. El de la
+  sección P ahora es `perfil-p-msg`.
+- **Foco.** Cuando un campo se reescribe tras perder el foco, ahora queda constancia en el informe (`focus_retries` y el
+  detalle «se reescribió tras perder el foco») y en la auditoría (`field_focus_lost` y `focus_retries` en
+  `field_filled`), sin valores.
+
 Corrección incluida: el recuadro de estado del paso 5 usaba la clase `panel`, la misma que las pestañas del paso 1. Al
 cambiar de pestaña, el recuadro se ocultaba. Ahora usa la clase `cuadro`.
 

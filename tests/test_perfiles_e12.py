@@ -187,3 +187,61 @@ def test_importar_rechaza_perfiles_invalidos_y_dominios_no_autorizados(puesto, p
     r = httpx.post(base + "/api/perfiles-formulario/tramite_lab/correspondencias",
                    json={"campos": {"correo": {"clave": "tramite::correo", "ruta": "curp"}}})
     assert r.status_code == 400
+
+
+def test_interfaz_sin_ids_repetidos_y_mensajes_de_perfil_en_su_seccion(puesto, portal, tmp_path):
+    """Regresión (demo E12): había dos «perfil-msg»; los mensajes de la sección P salían en el paso 3."""
+    import collections
+    import re
+    from pathlib import Path
+
+    from playwright.sync_api import sync_playwright
+
+    html = (Path(__file__).resolve().parents[1] / "cauce_form_connector/web/static/index.html").read_text("utf-8")
+    repetidos = [k for k, n in collections.Counter(re.findall(r'\bid="([^"]+)"', html)).items() if n > 1]
+    assert repetidos == []
+    ws, base = puesto
+    archivo = tmp_path / "perfil_tramite_lab.json"
+    archivo.write_text(json.dumps(_perfil(portal.url + "/tramite")), "utf-8")
+    import os
+    with sync_playwright() as pw:
+        b = pw.chromium.launch(executable_path=os.environ.get("CAUCE_BROWSER_PATH") or None)
+        pg = b.new_page()
+        pg.goto(base + "/")
+        pg.set_input_files("#perfil-archivo", str(archivo))
+        pg.click("#btn-perfil-importar")
+        pg.wait_for_function("document.querySelector('#paso-perfil .msg').textContent.length > 0", timeout=30000)
+        assert "Perfil importado" in pg.inner_text("#paso-perfil #perfil-p-msg")
+        assert pg.inner_text("#paso-map #perfil-msg") == ""
+        b.close()
+
+
+def test_reemplazar_o_corregir_una_sola_ruta_de_un_perfil_aprobado_exige_aprobar_de_nuevo(puesto, portal):
+    """Regresión (demo E12, seguridad): reemplazar el perfil aprobado cambiando solo campos_expediente.correo de
+    «correo» a «nombre» lo dejaba «aprobado» y el nombre se habría escrito en el campo de correo."""
+    ws, base = puesto
+    url = portal.url + "/tramite"
+    _importar_corregir_aprobar(base, url)
+    malo = _perfil(url)                                  # correo → nombre (el error de la vista previa)
+    r = httpx.post(base + "/api/perfiles-formulario/importar", json={"perfil": malo, "reemplazar": True})
+    assert r.status_code == 200 and r.json()["estado"] == "requiere_nueva_aprobacion", r.text
+    r = httpx.post(base + "/api/expediente/preparar", json={"perfil": "tramite_lab", "expediente": _expediente(5),
+                                                             "delay_ms": 0}, timeout=T)
+    assert r.status_code == 409, r.text
+    # volver exactamente a las correspondencias que se revisaron recupera esa aprobación (misma huella)
+    r = httpx.post(base + "/api/perfiles-formulario/tramite_lab/correspondencias",
+                   json={"campos": {"correo": {"clave": "tramite::correo", "ruta": "correo"}}})
+    assert r.json()["estado"] == "aprobado"
+    # cambiar solo una ruta con «corregir» también la deja pendiente
+    r = httpx.post(base + "/api/perfiles-formulario/tramite_lab/correspondencias",
+                   json={"campos": {"telefono": {"clave": "tramite::telefono", "ruta": "id_registro_previo"}}})
+    assert r.json()["estado"] == "requiere_nueva_aprobacion"
+    # un formato de fecha añadido en el archivo también
+    otro = _perfil(url, formatos_fecha={})
+    otro["campos_expediente"]["correo"] = "correo"
+    otro["campos_formulario"]["nacimiento"] = "tramite::cauce_token_formulario"
+    otro["campos_expediente"]["nacimiento"] = "fecha_nacimiento"
+    otro["formatos_fecha"] = {"nacimiento": "DD/MM/AAAA"}
+    r = httpx.post(base + "/api/perfiles-formulario/importar", json={"perfil": otro, "reemplazar": True})
+    assert r.status_code == 200 and r.json()["estado"] == "requiere_nueva_aprobacion", r.text
+    assert portal.portal.estadisticas()["peticiones_post"] == 0

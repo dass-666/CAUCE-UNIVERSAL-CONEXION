@@ -367,7 +367,7 @@ const perfilSel = { archivo: null, detalle: null };
 
 async function cargarPerfilesFormulario() {
   let lista = [];
-  try { lista = await api("/api/perfiles-formulario"); } catch (e) { msg($("#perfil-msg"), e.message, "error"); return; }
+  try { lista = await api("/api/perfiles-formulario"); } catch (e) { msg($("#perfil-p-msg"), e.message, "error"); return; }
   if (!lista.length) { $("#perfiles-lista").innerHTML = '<p class="ayuda">Sin perfiles todavía. Importe el que descargó de la vista previa.</p>'; return; }
   $("#perfiles-lista").innerHTML = `<table><thead><tr><th></th><th>Perfil</th><th>Formulario</th><th>Campos</th><th>Estado</th></tr></thead><tbody>
     ${lista.map((p) => `<tr><td><input type="radio" name="perfil-elegido" value="${esc(p.archivo)}" ${p.archivo === perfilSel.archivo ? "checked" : ""} ${p.estado === "no_valido" ? "disabled" : ""}></td>
@@ -393,20 +393,20 @@ function pintarPerfil(d) {
 }
 
 async function abrirPerfil(archivo) {
-  try { pintarPerfil(await api("/api/perfiles-formulario/" + encodeURIComponent(archivo))); msg($("#perfil-msg"), "", "info"); }
-  catch (e) { msg($("#perfil-msg"), e.message, "error"); }
+  try { pintarPerfil(await api("/api/perfiles-formulario/" + encodeURIComponent(archivo))); msg($("#perfil-p-msg"), "", "info"); }
+  catch (e) { msg($("#perfil-p-msg"), e.message, "error"); }
 }
 
 $("#btn-perfil-importar").addEventListener("click", async () => {
   const f = $("#perfil-archivo").files[0];
-  if (!f) return msg($("#perfil-msg"), "Elija el archivo del perfil.", "error");
+  if (!f) return msg($("#perfil-p-msg"), "Elija el archivo del perfil.", "error");
   let perfil;
-  try { perfil = JSON.parse(await f.text()); } catch (_) { return msg($("#perfil-msg"), "El archivo no es JSON.", "error"); }
+  try { perfil = JSON.parse(await f.text()); } catch (_) { return msg($("#perfil-p-msg"), "El archivo no es JSON.", "error"); }
   try {
     const d = await postJSON("/api/perfiles-formulario/importar", { perfil, reemplazar: $("#perfil-reemplazar").checked });
     pintarPerfil(d); await cargarPerfilesFormulario();
-    msg($("#perfil-msg"), "Perfil importado. Revise las correspondencias y apruébelo.", "ok");
-  } catch (e) { msg($("#perfil-msg"), e.message, "error"); }
+    msg($("#perfil-p-msg"), "Perfil importado. Revise las correspondencias y apruébelo.", "ok");
+  } catch (e) { msg($("#perfil-p-msg"), e.message, "error"); }
 });
 
 $("#btn-perfil-guardar").addEventListener("click", async () => {
@@ -419,20 +419,20 @@ $("#btn-perfil-guardar").addEventListener("click", async () => {
   try {
     pintarPerfil(await postJSON(`/api/perfiles-formulario/${encodeURIComponent(perfilSel.archivo)}/correspondencias`, { campos, quitar }));
     await cargarPerfilesFormulario();
-    msg($("#perfil-msg"), "Correspondencias guardadas. El perfil necesita aprobación antes de usarse.", "ok");
-  } catch (e) { msg($("#perfil-msg"), e.message, "error"); }
+    msg($("#perfil-p-msg"), "Correspondencias guardadas. El perfil necesita aprobación antes de usarse.", "ok");
+  } catch (e) { msg($("#perfil-p-msg"), e.message, "error"); }
 });
 
 $("#btn-perfil-aprobar").addEventListener("click", async () => {
   const b = $("#btn-perfil-aprobar"); b.disabled = true;
-  msg($("#perfil-msg"), "Comprobando el formulario y guardando el perfil aprobado…", "info");
+  msg($("#perfil-p-msg"), "Comprobando el formulario y guardando el perfil aprobado…", "info");
   try {
     const d = await postJSON(`/api/perfiles-formulario/${encodeURIComponent(perfilSel.archivo)}/aprobar`, {
       aprobado_por: $("#perfil-revisor").value.trim(), confirmar: $("#perfil-confirmar").value.trim(),
       autorizado: $("#perfil-autorizado").checked });
     pintarPerfil(d); await cargarPerfilesFormulario();
-    msg($("#perfil-msg"), "Perfil aprobado. Ya puede preparar expedientes con él.", "ok");
-  } catch (e) { msg($("#perfil-msg"), e.message, "error"); }
+    msg($("#perfil-p-msg"), "Perfil aprobado. Ya puede preparar expedientes con él.", "ok");
+  } catch (e) { msg($("#perfil-p-msg"), e.message, "error"); }
   finally { b.disabled = false; }
 });
 

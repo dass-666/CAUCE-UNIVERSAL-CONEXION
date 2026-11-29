@@ -9,6 +9,7 @@ un JSON con el modelo plano de Monitor (ficticio en el laboratorio) que la perso
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -73,8 +74,31 @@ def _cargar(settings: Any, nombre: str) -> dict:
         raise HTTPException(400, str(exc))
 
 
+def huella_correspondencias(cfg: dict) -> str:
+    """Huella de TODO lo que decide qué dato va a qué campo: campos del formulario, rutas del expediente, tablas de
+    equivalencias y formatos de fecha. Cambiar cualquiera (p. ej. que «correo» lea el nombre) exige aprobar de nuevo."""
+    canon = json.dumps({k: cfg.get(k) or {} for k in ("campos_formulario", "campos_expediente", "equivalencias",
+                                                       "formatos_fecha")}, ensure_ascii=False, sort_keys=True)
+    return "c_" + hashlib.sha256(canon.encode("utf-8")).hexdigest()
+
+
+def _aprobacion_ruta(settings: Any, perfil: str) -> Path:
+    # Fuera del archivo del perfil: importar o reemplazar el perfil no puede traer su propia «aprobación».
+    d = carpeta(settings) / ".aprobaciones"
+    d.mkdir(exist_ok=True)
+    return d / f"{perfil}.json"
+
+
+def _aprobacion(settings: Any, perfil: str) -> Optional[dict]:
+    try:
+        return json.loads(_aprobacion_ruta(settings, perfil).read_text("utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
 def estado(cfg: dict, settings: Any) -> dict:
-    """aprobado | pendiente_revision | requiere_nueva_aprobacion (las correspondencias cambiaron tras aprobarlo)."""
+    """aprobado | pendiente_revision | requiere_nueva_aprobacion (algo cambió tras aprobarlo, o se aprobó fuera de la
+    interfaz y no consta qué correspondencias se revisaron)."""
     info = P.info_perfil(cfg, settings)
     aprobado_campos = None
     if info:
@@ -83,9 +107,13 @@ def estado(cfg: dict, settings: Any) -> dict:
             aprobado_campos = datos["integracion"]["campos"]
         except (OSError, ValueError, KeyError):
             aprobado_campos = None
+    apr = _aprobacion(settings, cfg["perfil"]) if info else None
     if not info:
         e = "pendiente_revision"
-    elif aprobado_campos != cfg["campos_formulario"] or info.get("equivalencias", {}) != (cfg.get("equivalencias") or {}):
+    elif (aprobado_campos != cfg["campos_formulario"]
+          or info.get("equivalencias", {}) != (cfg.get("equivalencias") or {})
+          or not apr or apr.get("perfil_sha256") != info["perfil_sha256"]
+          or apr.get("huella") != huella_correspondencias(cfg)):
         e = "requiere_nueva_aprobacion"
     else:
         e = "aprobado"
@@ -200,6 +228,9 @@ def aprobar(settings: Any, nombre: str, body: AprobarIn) -> dict:
         raise HTTPException(409, str(exc))
     except ValueError as exc:            # campos que ya no existen en la página
         raise HTTPException(409, f"No se aprueba: {exc}")
+    _aprobacion_ruta(settings, cfg["perfil"]).write_text(json.dumps(
+        {"huella": huella_correspondencias(cfg), "perfil_sha256": info["perfil_sha256"],
+         "aprobado_por": body.aprobado_por}, ensure_ascii=False), "utf-8")
     raw_p = _ruta(settings, nombre)
     raw = json.loads(raw_p.read_text("utf-8"))
     if isinstance(raw.get("_borrador"), dict):
