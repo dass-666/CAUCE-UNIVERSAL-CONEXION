@@ -245,3 +245,21 @@ def test_reemplazar_o_corregir_una_sola_ruta_de_un_perfil_aprobado_exige_aprobar
     r = httpx.post(base + "/api/perfiles-formulario/importar", json={"perfil": otro, "reemplazar": True})
     assert r.status_code == 200 and r.json()["estado"] == "requiere_nueva_aprobacion", r.text
     assert portal.portal.estadisticas()["peticiones_post"] == 0
+
+
+def test_al_abrir_la_pagina_se_listan_los_perfiles_guardados(puesto, portal):
+    """Regresión (demo E12): la carga de perfiles quedó dentro del botón «Guardar» del paso 3 y la sección P decía
+    «Sin perfiles todavía» al abrir la página aunque hubiera perfiles aprobados."""
+    import os
+
+    from playwright.sync_api import sync_playwright
+
+    ws, base = puesto
+    _importar_corregir_aprobar(base, portal.url + "/tramite")
+    with sync_playwright() as pw:
+        b = pw.chromium.launch(executable_path=os.environ.get("CAUCE_BROWSER_PATH") or None)
+        pg = b.new_page()
+        pg.goto(base + "/")
+        pg.wait_for_selector('#perfiles-lista input[name="perfil-elegido"][value="tramite_lab"]', timeout=15000)
+        assert "aprobado" in pg.inner_text("#perfiles-lista")
+        b.close()

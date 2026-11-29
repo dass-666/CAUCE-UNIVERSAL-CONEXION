@@ -128,7 +128,6 @@ $("#btn-guardar").addEventListener("click", async () => {
     const r = await postJSON("/api/profiles", { name: $("#perfil-nombre").value, mapping: state.mapping });
     msg($("#perfil-msg"), `Guardado en profiles/${r.saved}`, "ok");
     loadProfiles();
-  cargarPerfilesFormulario();
   } catch (e) { msg($("#perfil-msg"), e.message, "error"); }
 });
 
@@ -469,6 +468,7 @@ $("#btn-preparar").addEventListener("click", async () => {
   $("#hosts-info").textContent = st.allowed_hosts.length ? "Permitidos: " + st.allowed_hosts.join(", ") : "No hay dominios externos permitidos.";
   renderMapping();
   loadProfiles();
+  cargarPerfilesFormulario();
   refrescarEstado(); refrescarOperaciones(); cargarModalidad(); refrescarTrabajo();
   setInterval(refrescarTrabajo, 2000);
   setInterval(refrescarEstado, 3000);
