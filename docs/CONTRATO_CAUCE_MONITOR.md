@@ -59,6 +59,19 @@ Rechaza peticiones con `Host` u `Origin` no locales y con `Sec-Fetch-Site: cross
 | `GET/POST /api/profiles`, `GET /api/profiles/{nombre}` | perfil | ver §3.4 |
 | `GET /api/audit?limit=N` | — | eventos de auditoría |
 
+Adiciones de E14 (opcionales y compatibles: quien no las envía ni las lee no nota cambio; ver
+`E14_FORMULARIOS_COMPLEJOS.md`):
+- `POST /api/fill` acepta `por_etapas` (bool), `comprobar_vuelta` (bool) y `perfil_etapas` (nombre de perfil). Con
+  ellas la respuesta añade `etapas`: `{"formato": "cauce.etapas.v1", "veredicto": {"veredicto": "PUEDE_CONTINUAR" |
+  "NECESITA_PERSONA", "motivo", "detalle", "campos", "etapa"}, "etapas": [...], "ruta": [...], "lista_para_envio"}`.
+- `POST /api/expediente/preparar` acepta `por_etapas` y, si se usó, añade `etapas` a su respuesta.
+- `POST /api/submit` añade `veredicto` (mismo objeto) a su respuesta.
+- `GET /api/trabajo`: `ultimo_relleno` añade `veredicto` tras un relleno por etapas.
+- Los perfiles de la interfaz (§3.4) pueden llevar `etapas` (firma y claves de cada etapa, sin valores).
+- El informe de `analizar-formulario` añade `complejidad` y `veredicto`; cada control de `controles` añade `indice` y
+  `envia`; `pagina` añade `meta_refresh`, `aviso_caducidad` y `sesion_caducada`; un campo ambiguo añade `ambiguo_con`.
+- El contrato `cauce.conector.v1` (modo de integración) NO cambia.
+
 Pendiente para producción: prefijo `/api/v1`, token local compartido, varias sesiones simultáneas,
 cola de trabajos (`POST /api/v1/jobs` → `job_id`, `GET /api/v1/jobs/{id}`).
 

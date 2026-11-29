@@ -116,6 +116,8 @@ def enviar_protegido(session: BrowserSession, confirmation_phrase: str, registro
         raise PermissionError("Modo de integración: el conector no envía formularios.")
     if not session.submit_armed:
         raise PermissionError("No hay un relleno revisado pendiente de envío (aprobación de un solo uso).")
+    from .engine import _exigir_veredicto
+    _exigir_veredicto(session)                       # E14: un recorrido por etapas que necesita a una persona no se envía
     if not getattr(session, "relleno_ok", False):
         raise PermissionError("El formulario no quedó como se esperaba (algún campo tiene diferencias o quedó sin rellenar): no se envía. Revise los campos marcados y vuelva a rellenar.")
     registro.comprobar(huella, destino, destino_v1)  # lanza OperacionBloqueada (subclase de PermissionError)
@@ -127,6 +129,10 @@ def enviar_protegido(session: BrowserSession, confirmation_phrase: str, registro
         loc = loc.filter(has_text=button_text)
     if loc.count() == 0:
         raise LookupError("No se encontró un botón de envío.")
+    if not loc.first.is_visible():
+        # E14: en un formulario por etapas el botón de envío solo aparece en la última. Sin él a la vista no se abre
+        # ninguna operación ni se pulsa nada (antes el clic agotaba su espera y quedaba como resultado desconocido).
+        raise LookupError("El botón de envío no está a la vista (¿formulario por etapas sin terminar?): no se envía.")
     portal = session.page.evaluate(LEER_PORTAL_JS) or {}
     url_form = session.page.url
     api_base = urljoin(url_form, portal["api"]) if portal.get("laboratorio") and portal.get("api") else None
@@ -247,6 +253,8 @@ def enviar_protegido(session: BrowserSession, confirmation_phrase: str, registro
                     INCIERTA: "Resultado desconocido: NO se reintenta. Debe revisarse (acuse del portal o un operador)."}[estado]}
     if excepcion is not None:
         out["error"] = type(excepcion).__name__
+    from .etapas import veredicto_de_envio
+    out["veredicto"] = veredicto_de_envio(cerrada)   # E14: ¿puede seguir el trabajo o hace falta una persona?
     return out
 
 

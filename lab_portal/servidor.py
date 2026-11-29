@@ -14,6 +14,10 @@ Qué ofrece:
   ``lento`` (tarda N s y registra), ``cortar_antes`` (cierra la conexión SIN registrar), ``cortar_despues`` (registra y
   cierra la conexión sin responder: el clásico «¿llegó o no?»), ``error_500`` (sin registrar), ``acuse_lento`` (la
   API de acuse tarda N s).
+- E14 (formularios complejos): ``GET /lab/<archivo>`` sirve los formularios de ``lab_forms/`` (solo lectura);
+  ``GET /api/lab/token`` da un testigo a un formulario estático (el asistente por etapas lo pide al cargar); el fallo
+  ``error_validacion`` responde 422 «validación rechazada» sin registrar nada; y ``caducidad_s`` (``/_lab/limites``)
+  hace que un testigo caduque: el envío tardío recibe «sesión caducada» y tampoco se registra.
 - ``GET /_lab/estadisticas``: recepciones, reintentos con el mismo token y DUPLICADOS (mismo expediente ficticio con
   tokens distintos), para que las pruebas lo comprueben desde fuera de Forms.
 
@@ -28,11 +32,17 @@ import hashlib
 import json
 import secrets
 import socket
+import re
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import parse_qs
+
+LAB_FORMS = Path(__file__).resolve().parents[1] / "lab_forms"
+_ARCHIVO_LAB = re.compile(r"^[A-Za-z0-9_]{1,60}\.(html|css|js)$")
+_TIPOS = {"html": "text/html; charset=utf-8", "css": "text/css; charset=utf-8", "js": "text/javascript; charset=utf-8"}
 
 FORM = """<!doctype html>
 <html lang="es"><head><meta charset="utf-8"><title>Trámite de laboratorio Cauce (ficticio)</title>
@@ -67,7 +77,7 @@ ACUSE = """<!doctype html>
 RECHAZO = """<!doctype html><html lang="es"><head><meta charset="utf-8"><title>No recibido</title>
 <meta name="cauce-rechazo" content="{codigo}"></head><body><h1>Trámite no recibido</h1><p>{texto}</p></body></html>"""
 
-FALLOS = ("lento", "cortar_antes", "cortar_despues", "error_500", "acuse_lento")
+FALLOS = ("lento", "cortar_antes", "cortar_despues", "error_500", "acuse_lento", "error_validacion")
 
 
 class Portal:
@@ -83,11 +93,15 @@ class Portal:
         self.peticiones_post = 0
         # Solo para demostrar el LÍMITE de Forms: un portal sin protección contra repeticiones (como muchos reales).
         self.idempotente = True
+        # E14: caducidad de la sesión del formulario (0 = no caduca). Un testigo más viejo ya no se acepta.
+        self.caducidad_s = 0.0
+        self.emitido_en: dict[str, float] = {}
 
     def emitir(self) -> str:
         t = secrets.token_urlsafe(16)
         with self.lock:
             self.tokens.add(t)
+            self.emitido_en[t] = time.time()
         return t
 
     def estadisticas(self) -> dict[str, Any]:
@@ -160,6 +174,14 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(200, {"recibido": r is not None, "folio": r["folio"] if r else None})
         elif ruta == "/_lab/estadisticas":
             self._json(200, p.estadisticas())
+        elif ruta == "/api/lab/token":
+            self._json(200, {"token": p.emitir()})
+        elif ruta.startswith("/lab/") and _ARCHIVO_LAB.match(ruta[len("/lab/"):]):
+            archivo = LAB_FORMS / ruta[len("/lab/"):]
+            if archivo.is_file():
+                self._enviar(200, archivo.read_bytes(), _TIPOS[archivo.suffix[1:]])
+            else:
+                self._enviar(404, b"no encontrado")
         else:
             self._enviar(404, b"no encontrado")
 
@@ -195,10 +217,11 @@ class _Handler(BaseHTTPRequestHandler):
             with p.lock:
                 p.capacidad = int(body.get("capacidad", p.capacidad))
                 p.por_minuto = int(body.get("por_minuto", p.por_minuto))
+                p.caducidad_s = float(body.get("caducidad_s", p.caducidad_s))
             return self._json(200, p.estadisticas())
         if ruta == "/_lab/reiniciar":
             with p.lock:
-                p.recibidos.clear(); p.tokens.clear(); p.fallos.clear(); p.rechazos.clear()
+                p.recibidos.clear(); p.tokens.clear(); p.fallos.clear(); p.rechazos.clear(); p.emitido_en.clear()
                 p.reintentos_mismo_token = p.peticiones_post = 0
                 p.acuse_retardo_s = 0.0
             return self._json(200, p.estadisticas())
@@ -219,10 +242,19 @@ class _Handler(BaseHTTPRequestHandler):
             return self._cortar()
         if tipo == "error_500":
             return self._enviar(500, RECHAZO.format(codigo="error_servidor", texto="Error del portal (simulado).").encode())
+        if tipo == "error_validacion":            # el «servidor» rechaza los datos tras enviar: no registra nada
+            with p.lock:
+                p.rechazos["validacion"] = p.rechazos.get("validacion", 0) + 1
+            return self._enviar(422, RECHAZO.format(codigo="validacion", texto="El portal no aceptó los datos: revise "
+                                                    "los campos (error de validación simulado).").encode())
         with p.lock:
             if token not in p.tokens:
                 p.rechazos["token_desconocido"] = p.rechazos.get("token_desconocido", 0) + 1
                 return self._enviar(400, RECHAZO.format(codigo="token_desconocido", texto="Formulario caducado.").encode())
+            if p.caducidad_s and token not in p.recibidos and time.time() - p.emitido_en.get(token, 0) > p.caducidad_s:
+                p.rechazos["sesion_caducada"] = p.rechazos.get("sesion_caducada", 0) + 1
+                return self._enviar(403, RECHAZO.format(codigo="sesion_caducada", texto="Sesión caducada. Vuelva a "
+                                                        "iniciar el trámite.").encode())
             if token in p.recibidos and p.idempotente:   # idempotente: el mismo envío no crea otro trámite
                 p.reintentos_mismo_token += 1
                 r = p.recibidos[token]

@@ -58,7 +58,12 @@ EXTRA_JS = """
     return { mensajes, title: clean(el.getAttribute("title")), aria_invalid: el.getAttribute("aria-invalid") || "",
              accept: el.getAttribute("accept") || "", data_validacion: dyn, oculto_por };
   });
+  const cuerpo = (document.body ? document.body.innerText.slice(0, 20000) : "").normalize("NFD")
+    .replace(/[\\u0300-\\u036f]/g, "").toLowerCase();
   const pagina = {
+    // E14: indicios de caducidad de sesión (solo texto y metadatos de la propia página)
+    meta_refresh: !!document.querySelector("meta[http-equiv=refresh i]"),
+    aviso_caducidad: /(sesion|session)[^.]{0,60}(caduca|expira|time ?out)/.test(cuerpo),
     regiones_aria_live: document.querySelectorAll("[aria-live]").length,
     alertas_role_alert: document.querySelectorAll("[role=alert]").length,
     iframes: document.querySelectorAll("iframe").length,
@@ -211,7 +216,9 @@ CONTROLES_JS = r"""() => {
     return 'otro';
   };
   const els = [...document.querySelectorAll('button, input[type=button], input[type=submit], input[type=reset], input[type=image], [role=button], a.btn, a.button')];
-  const controles = els.slice(0, 80).map((e) => { const t = txt(e); return {texto: t, tipo: tipo(e, t), visible: vis(e),
+  // E14: `indice` (posición entre esos elementos) y `envia` (¿pulsarlo enviaría el formulario?) para el recorrido por etapas
+  const envia = (e) => !!((e.tagName === 'BUTTON' && (e.type || 'submit') === 'submit' && e.form) || (e.tagName === 'INPUT' && ['submit', 'image'].includes(e.type)));
+  const controles = els.slice(0, 80).map((e, i) => { const t = txt(e); return {texto: t, tipo: tipo(e, t), visible: vis(e), indice: i, envia: envia(e),
     deshabilitado: !!(e.disabled || e.getAttribute('aria-disabled') === 'true'), etiqueta: e.tagName.toLowerCase()}; });
   const body = norm(document.body ? document.body.innerText.slice(0, 20000) : '');
   const indicios = [];
@@ -249,6 +256,8 @@ def analizar_url(url: str, *, autorizado: bool, settings: Optional[Settings] = N
             controles = s.page.evaluate(CONTROLES_JS)
         except Exception:  # noqa: BLE001
             controles = {"controles": [], "etapas": {"varias_etapas": False, "indicios": ["no_legible"]}}
+        from .etapas import leer_estado             # E14: misma lectura (sin tocar nada) que usa el recorrido por etapas
+        extra["pagina"]["sesion_caducada"] = bool(leer_estado(s).get("caducada"))
         extra["pagina"]["mutaciones_al_cargar"] = s.last_settle_changes
         extra["pagina"]["navegaciones_bloqueadas"] = s.blocked_requests
         explicaciones: list = []
@@ -281,6 +290,8 @@ def analizar_url(url: str, *, autorizado: bool, settings: Optional[Settings] = N
         inf["advertencias"].append("Formulario de VARIAS ETAPAS (" + "; ".join(controles["etapas"]["indicios"]) + "): solo se "
                                    "analizó la etapa visible. Las siguientes aparecen al avanzar, que el análisis de solo "
                                    "lectura no hace (no pulsa «siguiente»).")
+    from .etapas import evaluar_analisis            # E14: qué complejidad se ve y si hace falta una persona
+    inf["complejidad"], inf["veredicto"] = evaluar_analisis(inf)
     inf["perfil_borrador"]["sondeo"] = sondeo       # al aprobar se comprueba la página del mismo modo
     if seguridad["controles_alterados"]:
         inf["advertencias"].insert(0, "ATENCIÓN: la comprobación con clic cambió el valor de un control ("
@@ -363,6 +374,19 @@ def construir_informe(analisis: AnalysisResult, extra: dict, url: str, *, expedi
                                   "opciones_formulario": [{"valor": o.value, "etiqueta": o.label} for o in f.options if o.value],
                                   "tabla": {c: None for c in (spec["codigos"] or [])},
                                   "aprobada_por": None})
+    # E14 · campos ambiguos: si dos o más campos recibirían AUTOMÁTICAMENTE el mismo dato de Monitor («Teléfono» y
+    # «Teléfono de contacto»), no se elige ninguno: pasan a «revisar» y una persona decide cuál lo recibe.
+    por_ruta: dict[str, list[dict]] = {}
+    for r in filas:
+        if r.get("decision") == "automatico" and not por_clave[r["clave"]].confirms:
+            por_ruta.setdefault(r["propuesta"]["ruta_expediente"], []).append(r)
+    for ruta, grupo in por_ruta.items():
+        if len(grupo) > 1:
+            for r in grupo:
+                r["ambiguo_con"] = [g["clave"] for g in grupo if g is not r]
+                r["decision"] = "revisar"
+                r["motivo"] = (f"CAMPO_AMBIGUO: {len(grupo)} campos piden «{ruta}» de Monitor y casan igual de bien; "
+                               "no se elige: una persona decide cuál lo recibe")
     for r in filas:  # las confirmaciones siguen al campo original
         f = por_clave[r["clave"]]
         if not f.confirms:
@@ -539,6 +563,14 @@ def informe_markdown(inf: dict) -> str:
          f"- Ignorados (ocultos/técnicos): **{r['ignorado']}**", ""]
     if inf["bloqueo_humano"]["blocked"]:
         L += ["## ⚠ La página exige intervención humana", ""] + [f"- {x}" for x in inf["bloqueo_humano"]["reasons"]] + [""]
+    v = inf.get("veredicto")
+    if v:
+        L += ["## ¿Puede continuar sin una persona?", "", f"- Veredicto: **{v['veredicto']}** ({v['motivo']}). {v['detalle']}"]
+        if v.get("campos"):
+            L.append("- Campos: " + ", ".join(f"`{c}`" for c in v["campos"]))
+        if v.get("condiciones"):
+            L.append("- Se evaluará al rellenar, etapa a etapa: " + ", ".join(v["condiciones"]))
+        L.append("")
     if inf["advertencias"]:
         L += ["## Advertencias", ""] + [f"- {a}" for a in inf["advertencias"]] + [""]
     L += ["## Campos", "", "| Campo | Selector | Tipo | Oblig. | Validaciones | Dato del expediente | Decisión | Motivo |",

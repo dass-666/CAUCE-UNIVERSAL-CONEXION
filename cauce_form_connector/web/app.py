@@ -23,6 +23,7 @@ from ..audit import AuditLog
 from ..config_store import ProfileStore
 from ..data_adapter import DataError, columns_of, load_data
 from ..engine import fill_form
+from .. import etapas as ET
 from ..envio import _publica, enviar_protegido, situacion, verificar_operacion
 from .. import modalidades as MOD
 from . import perfiles as PF
@@ -57,6 +58,11 @@ class FillIn(BaseModel):
     delay_ms: Optional[int] = None
     reload_first: bool = True
     form_key: Optional[str] = None
+    # E14 (opcionales): recorrer el formulario etapa a etapa; comprobar que «Anterior» conserva lo escrito; y comparar
+    # cada etapa con el recorrido guardado en un perfil (`perfil_etapas` = nombre del perfil).
+    por_etapas: bool = False
+    comprobar_vuelta: bool = False
+    perfil_etapas: Optional[str] = None
 
 
 class SubmitIn(BaseModel):
@@ -104,6 +110,7 @@ class Workspace:
         self.sesion = os.environ.get("CAUCE_FORMS_SESION") or secrets.token_urlsafe(24)
         self.modalidad = MOD.SUPERVISADA            # por defecto: Forms rellena y la persona confirma con ENVIAR
         self.ultimo_relleno: Optional[dict] = None  # resumen del último relleno (sin valores) para la interfaz
+        self.ultimas_etapas: Optional[dict] = None  # E14: informe del último recorrido por etapas (sin valores)
         self.auto = MOD.EstadoAutomatica()
         self.expediente_actual: Optional[dict] = None  # expediente preparado con un perfil aprobado (sin valores)
         # Bloque C: registro durable de operaciones confirmadas (antes del clic, en disco)
@@ -176,6 +183,7 @@ class Workspace:
         self.destino_rellenado = self.destino_v1_rellenado = None
         self.expediente_actual = None
         self.ultimo_relleno = None
+        self.ultimas_etapas = None
         self.analysis = None
 
     def close(self, cerrar_sesion_ne: bool = True) -> None:
@@ -389,12 +397,27 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
             if m.status in ("manual", "ignorado"):
                 ws.audit.log("mapping_override", field_key=m.field_key, column=m.column, mapping_status=m.status)
         ws.expediente_actual = None            # relleno desde la hoja de datos, no desde un perfil
-        rep = rellenar(body.mapping, body.row_index, body.delay_ms, body.reload_first, body.form_key)
-        return {"report": rep if con_valores(request) else sin_valores(rep)}
+        aprobadas = None
+        if body.perfil_etapas:
+            try:
+                aprobadas = ws.profiles.load(body.perfil_etapas).get("etapas")
+            except (FileNotFoundError, ValueError) as exc:
+                raise HTTPException(404, f"Perfil no encontrado o no válido: {exc}")
+            if not aprobadas:
+                raise HTTPException(409, "Ese perfil no tiene un recorrido por etapas guardado.")
+        rep = rellenar(body.mapping, body.row_index, body.delay_ms, body.reload_first, body.form_key,
+                       por_etapas=body.por_etapas or bool(aprobadas), comprobar_vuelta=body.comprobar_vuelta,
+                       etapas_aprobadas=aprobadas)
+        out: dict[str, Any] = {"report": rep if con_valores(request) else sin_valores(rep)}
+        if ws.ultimas_etapas is not None:
+            out["etapas"] = ws.ultimas_etapas if con_valores(request) else ET.publico(ws.ultimas_etapas)
+        return out
 
     def rellenar(mapping: dict, row_index: int, delay_ms: Optional[int], reload_first: bool,
-                 form_key: Optional[str] = None) -> dict[str, Any]:
-        """Relleno + verificación de una fila (lo usan /api/fill y la preparación de un expediente con perfil)."""
+                 form_key: Optional[str] = None, *, por_etapas: bool = False, comprobar_vuelta: bool = False,
+                 etapas_aprobadas: Optional[list] = None) -> dict[str, Any]:
+        """Relleno + verificación de una fila (lo usan /api/fill y la preparación de un expediente con perfil).
+        Con `por_etapas` (E14) recorre el formulario etapa a etapa y deja el veredicto; tampoco envía."""
         row = ws.rows[row_index]
         s = ws.session
         mapa = dict(mapping)          # fill_form le añade los campos aparecidos durante el relleno
@@ -402,14 +425,20 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         def job():
             if reload_first:
                 s.reload_source()
-            rep = fill_form(s, mapa, row, delay_ms=delay_ms, audit=ws.audit, form_key=form_key)
-            return rep, s.page.url, MOD.portal_info(s.page)
+            if por_etapas:
+                rep, inf = ET.rellenar_por_etapas(s, mapa, row, delay_ms=delay_ms, audit=ws.audit, form_key=form_key,
+                                                  etapas_aprobadas=etapas_aprobadas, comprobar_vuelta=comprobar_vuelta)
+            else:
+                rep, inf = fill_form(s, mapa, row, delay_ms=delay_ms, audit=ws.audit, form_key=form_key), None
+            return rep, inf, s.page.url, MOD.portal_info(s.page)
 
         if ws.auto.en_marcha:
             raise HTTPException(409, "Hay un lote automático en marcha: deténgalo antes de rellenar a mano.")
         with ws.lock:
-            report, url_rellenada, portal = ws.worker.run(job)
-            ws.ultimo_relleno = MOD.resumen_relleno(report, row_index, portal)
+            report, etapas, url_rellenada, portal = ws.worker.run(job)
+            ws.ultimas_etapas = etapas
+            ws.ultimo_relleno = MOD.resumen_relleno(report, row_index, portal,
+                                                    ET.publico(etapas)["veredicto"] if etapas else None)
             ws.fila_rellenada = row_index
             # identidad común del expediente (la misma que calcula `preparar`): formulario + campo → valor escrito
             escrito = {r.field_key: row.get(mapa.get(r.field_key) or "", "")
@@ -555,7 +584,10 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         if not ws.analysis:
             raise HTTPException(400, "Analice un formulario primero.")
         try:
-            path = ws.profiles.save(body.name, ws.analysis, body.mapping)
+            # E14: si el último relleno recorrió el formulario por etapas y llegó verificado al final, el recorrido
+            # (firma y claves de cada etapa, sin valores) se guarda con el perfil para compararlo la próxima vez.
+            ruta = (ws.ultimas_etapas or {}).get("ruta") if (ws.ultimas_etapas or {}).get("lista_para_envio") else None
+            path = ws.profiles.save(body.name, ws.analysis, body.mapping, etapas=ruta)
         except ValueError as exc:
             raise HTTPException(400, str(exc))
         ws.audit.log("profile_saved", profile=body.name, fields=len(ws.analysis.all_fields))

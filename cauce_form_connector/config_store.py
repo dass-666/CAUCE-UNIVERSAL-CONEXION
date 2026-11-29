@@ -41,9 +41,13 @@ class ProfileStore:
     def __init__(self, directory: str | Path = "profiles"):
         self.dir = Path(directory)
 
-    def save(self, name: str, analysis: AnalysisResult, mapping: dict[str, Optional[str]]) -> Path:
+    def save(self, name: str, analysis: AnalysisResult, mapping: dict[str, Optional[str]],
+             etapas: Optional[list] = None) -> Path:
+        """`etapas` (E14, opcional): recorrido por etapas verificado ([{"etapa", "firma", "campos"}]). Con él, la
+        correspondencia puede incluir campos de etapas posteriores, que no existen al abrir el formulario."""
         self.dir.mkdir(parents=True, exist_ok=True)
         fields = analysis.all_fields
+        conocidas = {f.key for f in fields} | {c for e in (etapas or []) for c in e.get("campos", [])}
         profile = {
             "version": PROFILE_VERSION,
             "name": name,
@@ -53,8 +57,11 @@ class ProfileStore:
             "structure_signature": structure_signature(fields),
             "structure_signature_v2": structure_signature_v2(fields),
             "fields": [{k: v for k, v in f.to_dict().items()} for f in fields],
-            "mapping": {k: v for k, v in mapping.items() if k in {f.key for f in fields}},
+            "mapping": {k: v for k, v in mapping.items() if k in conocidas},
         }
+        if etapas:
+            profile["etapas"] = [{"etapa": e.get("etapa"), "firma": e.get("firma"), "campos": list(e.get("campos", []))}
+                                 for e in etapas]
         path = self.dir / f"{_safe_name(name)}.json"
         path.write_text(json.dumps(profile, ensure_ascii=False, indent=2), encoding="utf-8")
         return path

@@ -57,15 +57,16 @@ def portal_info(page: Any) -> dict:
     return {"acuse_verificable": verificable, "automatizable": motivo is None, "motivo": motivo}
 
 
-def resumen_relleno(report: Any, fila: int, portal: Optional[dict] = None) -> dict:
-    """Resumen SIN valores del último relleno, para la interfaz."""
+def resumen_relleno(report: Any, fila: int, portal: Optional[dict] = None, veredicto: Optional[dict] = None) -> dict:
+    """Resumen SIN valores del último relleno, para la interfaz. `veredicto` (E14): el del recorrido por etapas."""
     filled = [r for r in report.results if r.status != "omitido"]
     dif = [r for r in report.results if r.status not in ("ok", "ok_normalizado", "omitido")]
     conf_mal = [c for c in report.confirmations if not c["match"]]
     return {"fila": fila, "ok": bool(report.ok), "campos": len(filled), "con_diferencias": len(dif),
             "campos_con_diferencias": [r.label or r.field_key for r in dif][:20],
             "confirmaciones_fallidas": len(conf_mal), "bloqueado": bool(report.blocked),
-            "acuse_verificable": bool((portal or {}).get("acuse_verificable")), "en": _ahora()}
+            "acuse_verificable": bool((portal or {}).get("acuse_verificable")), "en": _ahora(),
+            **({"veredicto": veredicto} if veredicto else {})}
 
 
 class EstadoAutomatica:

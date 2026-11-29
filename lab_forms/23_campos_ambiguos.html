@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Laboratorio 23 · Campos ambiguos</title>
+<link rel="stylesheet" href="lab.css">
+</head>
+<body>
+<main>
+  <h1>Laboratorio 23 · Campos ambiguos</h1>
+  <p class="nota">Dos campos casan igual de bien con un mismo dato: «Nombre» aparece en dos secciones, y hay «Teléfono»
+    y «Teléfono de contacto». El conector no debe elegir por su cuenta. Datos ficticios; no envíe datos reales.</p>
+  <form id="ambiguo">
+    <fieldset><legend>Titular</legend>
+      <div class="fila"><label for="t_nom">Nombre</label><input id="t_nom" name="t_nom" required></div>
+      <div class="fila"><label for="t_tel">Teléfono</label><input id="t_tel" name="t_tel" type="tel" required></div>
+    </fieldset>
+    <fieldset><legend>Persona de contacto</legend>
+      <div class="fila"><label for="c_nom">Nombre</label><input id="c_nom" name="c_nom" required></div>
+      <div class="fila"><label for="c_tel">Teléfono de contacto</label><input id="c_tel" name="c_tel" type="tel" required></div>
+    </fieldset>
+    <div class="fila"><label for="correo">Correo electrónico</label><input id="correo" name="correo" type="email" required></div>
+    <button type="submit">Enviar solicitud</button>
+  </form>
+</main>
+<script>
+(function () {
+  const form = document.getElementById("ambiguo");
+  form.addEventListener("submit", (e) => { e.preventDefault(); document.body.dataset.enviado = "si";
+    form.insertAdjacentHTML("afterend", '<p id="ok">Solicitud enviada (laboratorio).</p>'); });
+})();
+</script>
+</body>
+</html>

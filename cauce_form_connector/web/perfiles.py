@@ -50,6 +50,7 @@ class PrepararIn(BaseModel):
     expediente: dict
     autorizado: bool = False
     delay_ms: Optional[int] = None
+    por_etapas: bool = False               # E14: recorrer el formulario etapa a etapa («Siguiente» no es un envío)
 
 
 def carpeta(settings: Any) -> Path:
@@ -293,7 +294,7 @@ def preparar(ws: Any, body: PrepararIn, rellenar) -> dict:
                                              "cambios": est["cambios"]}, ensure_ascii=False))
     ws.rows = [dict(valores)]
     mapping = {cfg["campos_formulario"][l]: l for l in valores}
-    rep = rellenar(mapping, 0, body.delay_ms, False)
+    rep = rellenar(mapping, 0, body.delay_ms, False, por_etapas=body.por_etapas)
     if faltan:
         # Datos que el expediente no trae: la persona los completa. Sin ellos no hay envío por Forms.
         s.relleno_ok = False
@@ -303,5 +304,9 @@ def preparar(ws: Any, body: PrepararIn, rellenar) -> dict:
     ref = next((str(v) for l, v in valores.items() if es_campo_referencia(cfg["campos_formulario"][l]) or
                 es_campo_referencia(l)), None)
     ws.expediente_actual = {"perfil": cfg["perfil"], "referencia": ref, "faltan": faltan}
-    return {"report": rep, "faltan": faltan, "avisos": avisos, "perfil": cfg["perfil"], "estructura": est,
-            "envio_permitido": bool(rep["ok"]) and not faltan}
+    out = {"report": rep, "faltan": faltan, "avisos": avisos, "perfil": cfg["perfil"], "estructura": est,
+           "envio_permitido": bool(rep["ok"]) and not faltan}
+    if getattr(ws, "ultimas_etapas", None):
+        from ..etapas import publico
+        out["etapas"] = publico(ws.ultimas_etapas)
+    return out

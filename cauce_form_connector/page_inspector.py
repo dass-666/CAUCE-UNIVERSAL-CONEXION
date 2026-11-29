@@ -46,6 +46,13 @@ SUBMIT_OBSERVER_JS = """
   document.addEventListener('submit', (e) => { try { window.__cauceSubmitSeen(!!e.isTrusted && !!(navigator.userActivation && navigator.userActivation.isActive)); } catch (_) {} }, true); })()
 """
 
+# E14: listas que la propia página marca como «cargando» (aria-busy, o un <select> cuya única opción lo dice).
+CARGANDO_JS = """
+() => [...document.querySelectorAll('select, [role=combobox], [role=listbox], form [aria-busy=true]')].filter((e) =>
+  e.getAttribute('aria-busy') === 'true' ||
+  (e.tagName === 'SELECT' && e.options.length === 1 && /cargando|loading|espere/i.test(e.options[0].textContent))).length
+"""
+
 T = TypeVar("T")
 
 
@@ -153,6 +160,8 @@ class BrowserSession:
         self.aprobacion_en_uso = False     # `enviar_protegido` consumió la aprobación y aún no ha pulsado
         self.envios_humanos = 0            # avisos de envío humano atendidos (submit con gesto o escritura de la página)
         self.escrituras_vistas: list[tuple[str, float]] = []   # (método, instante) de escrituras al sitio del formulario
+        # E14: veredicto del último recorrido por etapas (None si el último relleno fue de una sola pasada)
+        self.veredicto_etapas: Optional[dict] = None
 
     def _avisar_cierre(self) -> None:
         if self._cierre_propio or self.on_cierre_inesperado is None:
@@ -248,6 +257,7 @@ class BrowserSession:
         self.blocked_requests = 0
         self.submit_armed, self.submit_events, self._observed_page = False, [], None
         self.escrituras_vistas = []
+        self.veredicto_etapas = None
         # offline=True emula "sin conexión" en el propio Chromium: cubre lo que el enrutado de
         # Playwright no intercepta (p. ej. navigator.sendBeacon), además de abortar con route.
         self._context = self._browser.new_context(locale="es-ES", service_workers="block",
@@ -376,6 +386,24 @@ class BrowserSession:
             return int(self.page.evaluate(SETTLE_JS, [q, m]))
         except Exception:
             return 0
+
+    def esperar_cargas(self, max_ms: int = 8000) -> bool:
+        """Espera (solo lectura) a que terminen las listas que la página marca como «cargando», p. ej. los municipios
+        tras elegir la provincia. Devuelve True si vio alguna cargando. No espera más de `max_ms`."""
+        visto = False
+        limite = time.monotonic() + max_ms / 1000
+        while time.monotonic() < limite:
+            try:
+                n = int(self.page.evaluate(CARGANDO_JS))
+            except Exception:  # noqa: BLE001  navegación en marcha
+                return visto
+            if not n:
+                if visto:
+                    self.settle()
+                return visto
+            visto = True
+            self.page.wait_for_timeout(100)
+        return visto
 
     def raw_scan(self) -> dict[str, Any]:
         return self.page.evaluate(DETECTOR_JS)
