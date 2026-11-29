@@ -118,17 +118,23 @@ def main(argv: list[str] | None = None) -> int:
     p_fi.add_argument("--screenshot")
     p_fi.add_argument("--headed", action="store_true", help="mostrar la ventana del navegador")
 
+    p_cc = sub.add_parser("comprobar-cuenta", help="¿puede Forms trabajar con esta cuenta del sistema sin leer lo de "
+                                                    "Monitor? (ejecútelo COMO la cuenta del conector)")
+    p_cc.add_argument("--debe-denegar", action="append", default=[], metavar="RUTA",
+                      help="ruta que esta cuenta NO debe poder leer (repetible): carpeta de Monitor, base, .env…")
     p_op = sub.add_parser("operaciones", help="OPERADOR: ver y revisar operaciones con resultado desconocido")
     sop = p_op.add_subparsers(dest="accion", required=True)
     sop.add_parser("listar", help="operaciones recientes y pendientes (sin datos personales)")
     p_rv = sop.add_parser("revisar", help="dar por revisada una operación incierta (o GENERAL) tras comprobarla")
-    p_rv.add_argument("id", help="op_xxxxxxxxxxxx o GENERAL")
+    p_rv.add_argument("id", help="op_xxxxxxxxxxxx, ac_xxxxxxxxxxxx (identidad ambigua) o GENERAL")
     p_rv.add_argument("--nota", required=True, help="qué comprobó (mín. 5 caracteres; no escriba datos personales)")
     p_rv.add_argument("--confirmar", required=True, help="repita el id exacto (o GENERAL)")
     p_rv.add_argument("--por", default="operador", help="quién revisa (rol o iniciales, sin datos personales)")
-    p_rv.add_argument("--resultado", choices=("recibido", "no_recibido", "sin_determinar"),
+    p_rv.add_argument("--resultado", choices=("recibido", "no_recibido", "sin_determinar", "mismo", "distinto"),
                       help="obligatorio para una operación: recibido (sigue bloqueado), no_recibido (comprobado que no "
-                           "llegó: se podrá enviar otra vez) o sin_determinar (quita la alerta, sigue bloqueado)")
+                           "llegó: se podrá enviar otra vez) o sin_determinar (quita la alerta, sigue bloqueado). Para "
+                           "una identidad ambigua (ac_…): mismo (es el mismo expediente: sigue bloqueado) o distinto "
+                           "(comprobó que es OTRO expediente: ese intento podrá enviarse)")
     p_es = sub.add_parser("estado", help="OPERADOR: respaldar o restaurar la carpeta de estado de Forms")
     ses = p_es.add_subparsers(dest="accion", required=True)
     p_rs = ses.add_parser("respaldar", help="copia protegida y verificable de registro, clave, puesto y configuración")
@@ -142,6 +148,9 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     settings = get_settings()
 
+    if args.cmd == "comprobar-cuenta":
+        from . import cuenta
+        return cuenta.main(get_settings(), args.debe_denegar)
     if args.cmd == "operaciones":
         return _operaciones(args, settings)
     if args.cmd == "estado":
@@ -312,6 +321,13 @@ def _analizar_formulario(args: argparse.Namespace, settings: Any) -> int:
         print("ATENCIÓN: la página exige intervención humana; el perfil no se podrá aprobar.")
     for a in inf["advertencias"]:
         print(f"Aviso: {a}")
+    et = inf.get("etapas") or {}
+    if et:
+        print("Etapas: " + ("VARIAS (" + "; ".join(et.get("indicios", [])) + ")" if et.get("varias_etapas") else "una sola"))
+    ctl = [c for c in inf.get("controles") or [] if c.get("visible")]
+    if ctl:
+        print("Botones y controles (no se pulsó ninguno): " + ", ".join(f"{c['texto'] or '(sin texto)'} [{c['tipo']}]"
+                                                                        for c in ctl[:20]))
     print("Resultados (no se envió nada):")
     for k, v in rutas.items():
         print(f"  {k}: {v}")
@@ -364,10 +380,14 @@ def _operaciones(args: argparse.Namespace, settings: Any) -> int:
     audit = AuditLog(settings.audit_path)
     if args.accion == "listar":
         _emit({"revision_general": reg.general, "abiertas": [_publica(o) for o in reg.abiertas()],
+               "sin_determinar": [_publica(o) for o in reg.lista(10_000) if _publica(o)["situacion"] == "sin_determinar"],
+               "identidades_por_aclarar": [{k: a[k] for k in ("id", "creada", "previa")}
+                                           for a in reg.aclaraciones_pendientes()],
                "recientes": [_publica(o) for o in reg.lista(20)]})
         return 0
     if args.id != "GENERAL" and not args.resultado:
-        print("No se revisó nada: indique --resultado recibido | no_recibido | sin_determinar", file=sys.stderr)
+        print("No se revisó nada: indique --resultado recibido | no_recibido | sin_determinar "
+              "(o mismo | distinto para ac_…)", file=sys.stderr)
         return 1
     try:
         o = reg.revisar(args.id, args.nota, args.confirmar, args.por, args.resultado or "sin_determinar")

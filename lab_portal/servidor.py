@@ -38,6 +38,7 @@ FORM = """<!doctype html>
 <html lang="es"><head><meta charset="utf-8"><title>Trámite de laboratorio Cauce (ficticio)</title>
 <meta name="cauce-portal-laboratorio" content="1">
 <meta name="cauce-acuse-api" content="/api/acuse/">
+<meta name="cauce-portal-idempotente" content="{idem}">
 <style>body{{font-family:system-ui,sans-serif;max-width:640px;margin:24px auto;padding:0 16px}}
 label{{display:block;margin-top:10px;font-weight:600}}input,select{{width:100%;padding:6px}}
 .aviso{{background:#fff4ce;padding:8px;border-radius:6px}}button{{margin-top:16px;padding:8px 16px}}</style></head>
@@ -149,7 +150,7 @@ class _Handler(BaseHTTPRequestHandler):
         p = self.portal
         ruta = self.path.split("?")[0]
         if ruta == "/tramite":
-            self._enviar(200, FORM.format(token=p.emitir()).encode())
+            self._enviar(200, FORM.format(token=p.emitir(), idem="1" if p.idempotente else "0").encode())
         elif ruta.startswith("/api/acuse/"):
             if p.acuse_retardo_s:
                 time.sleep(p.acuse_retardo_s)

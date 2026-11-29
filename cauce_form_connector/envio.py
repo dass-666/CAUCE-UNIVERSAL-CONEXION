@@ -33,7 +33,7 @@ from typing import Any, Optional
 from urllib.parse import quote, urljoin, urlsplit
 
 from .audit import AuditLog
-from .operaciones import (CONFIRMADA, INCIERTA, NO_ENVIADA, RECHAZADA, OperacionBloqueada,
+from .operaciones import (CONFIRMADA, EN_CURSO, INCIERTA, NO_ENVIADA, RECHAZADA, REVISADA, OperacionBloqueada,
                           RegistroOperaciones)
 from .page_inspector import BrowserSession
 
@@ -105,7 +105,8 @@ def _esperar_acuse(session: BrowserSession, limite_s: float, documentos: list) -
 def enviar_protegido(session: BrowserSession, confirmation_phrase: str, registro: RegistroOperaciones,
                      huella: str, audit: Optional[AuditLog] = None, diagnostico: Any = None,
                      button_text: str = "", acuse_espera_s: float = ACUSE_ESPERA_S,
-                     destino: Optional[str] = None) -> dict[str, Any]:
+                     destino: Optional[str] = None, destino_v1: Optional[str] = None,
+                     referencia: Optional[str] = None, perfil: Optional[str] = None) -> dict[str, Any]:
     audit = audit or AuditLog(None)
     humanos_antes = session.envios_humanos           # envíos de la persona atendidos hasta ahora (ver paso 4)
     # 1. comprobaciones previas (mismas reglas H1 que submit_with_human_confirmation)
@@ -115,7 +116,9 @@ def enviar_protegido(session: BrowserSession, confirmation_phrase: str, registro
         raise PermissionError("Modo de integración: el conector no envía formularios.")
     if not session.submit_armed:
         raise PermissionError("No hay un relleno revisado pendiente de envío (aprobación de un solo uso).")
-    registro.comprobar(huella, destino)             # lanza OperacionBloqueada (subclase de PermissionError)
+    if not getattr(session, "relleno_ok", False):
+        raise PermissionError("El formulario no quedó como se esperaba (algún campo tiene diferencias o quedó sin rellenar): no se envía. Revise los campos marcados y vuelva a rellenar.")
+    registro.comprobar(huella, destino, destino_v1)  # lanza OperacionBloqueada (subclase de PermissionError)
     analysis = session.inspect()
     if analysis.safety.blocked:
         raise PermissionError("La página requiere intervención humana directa: envíe desde el navegador.")
@@ -138,7 +141,7 @@ def enviar_protegido(session: BrowserSession, confirmation_phrase: str, registro
     sesion_ne = getattr(getattr(diagnostico, "c", None), "session_id", None) if diagnostico else None
     try:
         op = registro.iniciar(huella, analysis.source_label, token, sesion_ne, api_base if token else None,
-                              destino=destino)
+                              destino=destino, destino_v1=destino_v1, referencia=referencia, perfil=perfil)
     except BaseException as exc:
         session.aprobacion_en_uso = False
         # OperacionBloqueada es PermissionError, y PermissionError es OSError: antes un bloqueo detectado aquí se
@@ -254,12 +257,24 @@ def _url_segura(session: BrowserSession) -> str:
         return ""
 
 
+def situacion(o: dict) -> str:
+    """Cómo debe presentarse una operación (A8): ``pendiente`` (en curso o resultado desconocido), ``sin_determinar``
+    (un operador la revisó sin dejar el resultado: sigue bloqueando y NO es una confirmación) o ``cerrada``."""
+    if o.get("estado") in (EN_CURSO, INCIERTA):
+        return "pendiente"
+    if o.get("estado") == REVISADA and ((o.get("revision") or {}).get("resultado") or "sin_determinar") == "sin_determinar":
+        return "sin_determinar"
+    return "cerrada"
+
+
 def _publica(o: dict) -> dict:
     """Vista de una operación para la interfaz (sin huella ni token)."""
     return {k: o.get(k) for k in ("id", "creada", "actualizada", "estado", "motivo", "origen", "folio", "sesion_ne",
                                   "aviso_en_curso", "envio_observado", "posts_vistos", "revision",
-                                  "ref_solicitud", "revision_red")} | \
-           {"verificable": bool(o.get("token_portal"))}
+                                  "ref_solicitud", "revision_red", "perfil")} | \
+           {"verificable": bool(o.get("token_portal")), "situacion": situacion(o),
+            "resultado_revision": ((o.get("revision") or {}).get("resultado") or "sin_determinar")
+            if o.get("estado") == REVISADA else None}
 
 
 def verificar_operacion(registro: RegistroOperaciones, oid: str) -> dict[str, Any]:

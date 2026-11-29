@@ -138,6 +138,7 @@ class BrowserSession:
         # --- H1: el envío no es una capacidad permanente de la sesión ---
         self.integration_mode = False      # True: no existe envío programático (modo `preparar`)
         self.submit_armed = False          # solo tras un relleno completado en ESTA página; un solo uso
+        self.relleno_ok = False            # el último relleno quedó verificado campo a campo (sin diferencias)
         self.submit_events: list[tuple[bool, float]] = []  # (¿con gesto de usuario activo?, instante monotónico)
         self._observed_page = None
         # Integración con Network Engine: avisar si el navegador o la página se cierran SIN que Forms lo pida
@@ -209,10 +210,20 @@ class BrowserSession:
             return self
         from playwright.sync_api import sync_playwright
 
-        self._pw = sync_playwright().start()
+        from . import proxy_salida, temporales
+        # Antes de arrancar Playwright: con proxy configurado y sin clave, ProxyNoDisponible (no se abre nada); y leer
+        # la clave la retira del entorno, así el controlador y Chromium no la heredan.
+        proxy = proxy_salida.para_chromium()
         kwargs: dict[str, Any] = {"headless": self.headless}
         if self.settings.browser_path:
             kwargs["executable_path"] = self.settings.browser_path
+        if proxy is not None:
+            kwargs["proxy"] = proxy
+        # Perfil de Chromium y temporales en una carpeta propia de ESTE navegador (se borra al cerrarlo; si el proceso
+        # muere, la barre el siguiente arranque de Forms).
+        self._tmp = temporales.para_sesion(self.settings)
+        with temporales.entorno_temporal(self._tmp):
+            self._pw = sync_playwright().start()
         self._browser = self._pw.chromium.launch(**kwargs)
         self._browser.on("disconnected", lambda _b: self._avisar_cierre())
         self._new_context()
@@ -299,6 +310,9 @@ class BrowserSession:
             self._pw.stop()
         self._pw = self._browser = self._context = self.page = None
         self._cierre_propio = False
+        from . import temporales
+        temporales.borrar(getattr(self, "_tmp", None))
+        self._tmp = None
 
     def __enter__(self) -> "BrowserSession":
         return self.start()

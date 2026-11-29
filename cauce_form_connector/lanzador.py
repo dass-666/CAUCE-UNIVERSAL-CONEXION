@@ -62,7 +62,11 @@ def carpeta_datos() -> Path:
     for sub in ("analisis", "perfiles", "logs", "config", "estado", "fuentes", "formularios"):
         (d / sub).mkdir(parents=True, exist_ok=True)
     if nueva and os.name == "nt":   # acceso solo para el usuario actual
-        usuario = os.environ.get("USERNAME", "")
+        try:        # identidad del proceso, no la variable USERNAME (puede faltar o no ser la real)
+            from .cuenta import usuario_del_proceso
+            usuario = usuario_del_proceso()
+        except OSError:
+            usuario = ""
         if usuario:
             subprocess.run(["icacls", str(d), "/inheritance:r", "/grant:r", f"{usuario}:(OI)(CI)F"],
                            capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -78,6 +82,7 @@ def entorno(datos: Path) -> dict[str, str]:
     env.update({
         "CAUCE_ALLOWED_HOSTS_FILE": str(datos / "config" / "allowed_hosts.json"),
         "CAUCE_PROFILES_DIR": str(datos / "perfiles"),
+        "CAUCE_FORMULARIOS_DIR": str(datos / "formularios"),   # los mismos que usa «Preparar» del lanzador
         "CAUCE_AUDIT_PATH": str(datos / "logs" / "audit.jsonl"),
         "CAUCE_STATE_DIR": str(datos / "estado"),
         "CAUCE_FUENTES_DIR": str(datos / "fuentes"),      # fuentes de identificadores configuradas por la persona

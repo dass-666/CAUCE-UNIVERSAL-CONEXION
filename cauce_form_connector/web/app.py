@@ -5,6 +5,9 @@ la red; ver docs/LIMITACIONES.md.
 """
 from __future__ import annotations
 
+import hmac
+import os
+import secrets
 import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -20,7 +23,9 @@ from ..audit import AuditLog
 from ..config_store import ProfileStore
 from ..data_adapter import DataError, columns_of, load_data
 from ..engine import fill_form
-from ..envio import _publica, enviar_protegido, verificar_operacion
+from ..envio import _publica, enviar_protegido, situacion, verificar_operacion
+from .. import modalidades as MOD
+from . import perfiles as PF
 from ..html_analyzer import analyze_html
 from ..matcher import apply_manual, match_fields
 from ..models import AnalysisResult, Mapping
@@ -58,6 +63,18 @@ class SubmitIn(BaseModel):
     phrase: str
 
 
+class ModalidadIn(BaseModel):
+    modalidad: str                  # manual | supervisada | automatica
+
+
+class AutoIn(BaseModel):
+    mapping: dict[str, Optional[str]]
+    filas: list[int]
+    frase: str                      # la persona escribe INICIAR AUTOMATICA una vez para el lote
+    delay_ms: Optional[int] = None
+    form_key: Optional[str] = None
+
+
 class ProfileIn(BaseModel):
     name: str
     mapping: dict[str, Optional[str]]
@@ -80,7 +97,15 @@ class Workspace:
         self.proposals: list[Mapping] = []
         self.fila_rellenada: Optional[int] = None   # fila del último relleno (para la huella del expediente)
         self.destino_rellenado: Optional[str] = None  # identidad común de ese relleno (formulario + campos escritos)
+        self.destino_v1_rellenado: Optional[str] = None  # la misma, versión 1 (para registros anteriores)
         self.lock = threading.Lock()
+        # Sesión de la interfaz (E13): solo quien abrió la interfaz con este testigo ve VALORES (informes de relleno,
+        # vista previa de datos, capturas). La API sin él (otro proceso o cuenta del equipo, o Monitor) recibe estados.
+        self.sesion = os.environ.get("CAUCE_FORMS_SESION") or secrets.token_urlsafe(24)
+        self.modalidad = MOD.SUPERVISADA            # por defecto: Forms rellena y la persona confirma con ENVIAR
+        self.ultimo_relleno: Optional[dict] = None  # resumen del último relleno (sin valores) para la interfaz
+        self.auto = MOD.EstadoAutomatica()
+        self.expediente_actual: Optional[dict] = None  # expediente preparado con un perfil aprobado (sin valores)
         # Bloque C: registro durable de operaciones confirmadas (antes del clic, en disco)
         self.registro = RegistroOperaciones(settings.data_dir, dueno=True)
         for ev in self.registro.eventos:
@@ -143,6 +168,16 @@ class Workspace:
         self.diag.exigir_marca()                              # el motor y Monitor también deben verlo
         return ok
 
+    def descartar_datos(self) -> None:
+        """Datos personales de la sesión de trabajo: solo en memoria y se descartan al cerrar o cancelar."""
+        self.rows = []
+        self.proposals = []
+        self.fila_rellenada = None
+        self.destino_rellenado = self.destino_v1_rellenado = None
+        self.expediente_actual = None
+        self.ultimo_relleno = None
+        self.analysis = None
+
     def close(self, cerrar_sesion_ne: bool = True) -> None:
         if self.session is not None:
             self.worker.run(self.session.close)
@@ -156,12 +191,24 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     settings = settings or get_settings()
     ws = Workspace(settings)
 
+    def con_valores(request: Request) -> bool:
+        return hmac.compare_digest((request.headers.get("x-cauce-sesion") or "").encode(), ws.sesion.encode())
+
+    def sin_valores(rep: dict) -> dict:
+        """Informe de relleno sin valores (lo que escribió Forms y lo que quedó en la página, y los mensajes del
+        navegador, que pueden repetir el valor). Quedan estados, métodos y motivos."""
+        rep = dict(rep, valores_ocultos=True)
+        rep["results"] = [dict(r, expected="", actual="", validation_message="", page_error="")
+                          for r in rep.get("results", [])]
+        return rep
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         yield
         # Al apagar el servidor: se cierra el navegador; la sesión de Network Engine se deja (el motor la verá sin
         # latidos y, si Forms vuelve, seguirá con el mismo id). El registro de operaciones ya está en disco.
         ws.close(cerrar_sesion_ne=False)
+        ws.descartar_datos()
         ws.diag.detener(cerrar=False)
         ws.worker.shutdown()
         ws.registro.soltar()
@@ -199,20 +246,38 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     def diagnostico() -> dict[str, Any]:
         e = ws.diag.estado()
         abiertas = ws.registro.abiertas()
+        # A8: una «revisada» sin resultado sigue bloqueando y NO es una confirmación: cuenta como pendiente
+        sin_determinar = sum(1 for o in ws.registro.lista(10_000) if situacion(o) == "sin_determinar")
+        aclaraciones = len(ws.registro.aclaraciones_pendientes())
         e.update({"configurado": ws.diag_info["configurado"], "proteccion_credencial": ws.diag_info["proteccion_credencial"],
                   "operaciones_abiertas": len(abiertas),
                   # la operación viva NO es un resultado desconocido (antes la alerta la contaba como tal)
                   "operaciones_inciertas": sum(1 for o in abiertas if o["estado"] == "incierta"),
                   "operacion_viva": any(o["estado"] == "en_curso" for o in abiertas),
+                  "operaciones_sin_determinar": sin_determinar,
+                  "identidades_por_revisar": aclaraciones,
+                  "pendientes_total": len(abiertas) + sin_determinar + aclaraciones,
                   "revision_general": ws.registro.general,
                   "registro": ws.registro.estado_carga,
                   "envio_bloqueado": ws.registro.general is not None})
         return e
 
     @app.get("/api/operaciones")
-    def operaciones(limit: int = 20) -> dict[str, Any]:
-        return {"operaciones": [_publica(o) for o in ws.registro.lista(max(1, min(limit, 200)))],
-                "revision_general": ws.registro.general}
+    def operaciones(limit: int = 20, referencia: Optional[str] = None) -> dict[str, Any]:
+        if referencia:      # conciliación desde Monitor: todas las operaciones de ESE expediente
+            marca = ws.registro.marca_referencia(referencia)
+            ops = [dict(_publica(o), referencia=referencia) for o in ws.registro.lista(10_000)
+                   if marca and o.get("referencia") == marca]
+            return {"operaciones": ops, "revision_general": ws.registro.general, "aclaraciones": []}
+        recientes = [_publica(o) for o in ws.registro.lista(max(1, min(limit, 200)))]
+        ids = {o["id"] for o in recientes}
+        # A8: lo pendiente o sin determinar se muestra SIEMPRE, aunque quede fuera de las recientes
+        pendientes = [o for o in (_publica(x) for x in ws.registro.lista(10_000))
+                      if o["situacion"] != "cerrada" and o["id"] not in ids]
+        return {"operaciones": pendientes + recientes, "revision_general": ws.registro.general,
+                "aclaraciones": [{"id": a["id"], "creada": a["creada"],
+                                  "previa": a["previa"] if a["previa"].startswith("op_") else "archivada"}
+                                 for a in ws.registro.aclaraciones_pendientes()]}
 
     @app.post("/api/operaciones/{oid}/verificar")
     def verificar(oid: str) -> dict[str, Any]:
@@ -280,7 +345,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
 
     # ------------------------------------------------------------- datos
     @app.post("/api/data")
-    async def upload_data(file: UploadFile = File(...)) -> dict[str, Any]:
+    async def upload_data(request: Request, file: UploadFile = File(...)) -> dict[str, Any]:
         content = await file.read()
         if len(content) > MAX_DATA_BYTES:
             raise HTTPException(413, "Archivo demasiado grande (máx. 10 MB).")
@@ -293,7 +358,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         ws.audit.log("data_loaded", format=Path(file.filename or "").suffix, rows=len(rows), columns=len(cols))
         if ws.analysis:
             ws.proposals = match_fields(ws.analysis.all_fields, cols)
-        return {"rows": len(rows), "columns": cols, "preview": rows[:5],
+        return {"rows": len(rows), "columns": cols, "preview": rows[:5] if con_valores(request) else [],
                 "proposals": [m.to_dict() for m in ws.proposals]}
 
     @app.post("/api/mapping/propose")
@@ -308,7 +373,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
 
     # ------------------------------------------------------------- relleno
     @app.post("/api/fill")
-    def fill(body: FillIn) -> dict[str, Any]:
+    def fill(body: FillIn, request: Request) -> dict[str, Any]:
         if ws.session is None or not ws.session.loaded:
             raise HTTPException(400, "El relleno necesita el análisis con navegador (HTML con navegador, URL o laboratorio).")
         if not ws.rows:
@@ -323,24 +388,35 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         for m in final:
             if m.status in ("manual", "ignorado"):
                 ws.audit.log("mapping_override", field_key=m.field_key, column=m.column, mapping_status=m.status)
-        s = ws.session
+        ws.expediente_actual = None            # relleno desde la hoja de datos, no desde un perfil
+        rep = rellenar(body.mapping, body.row_index, body.delay_ms, body.reload_first, body.form_key)
+        return {"report": rep if con_valores(request) else sin_valores(rep)}
 
-        mapa = dict(body.mapping)          # fill_form le añade los campos aparecidos durante el relleno
+    def rellenar(mapping: dict, row_index: int, delay_ms: Optional[int], reload_first: bool,
+                 form_key: Optional[str] = None) -> dict[str, Any]:
+        """Relleno + verificación de una fila (lo usan /api/fill y la preparación de un expediente con perfil)."""
+        row = ws.rows[row_index]
+        s = ws.session
+        mapa = dict(mapping)          # fill_form le añade los campos aparecidos durante el relleno
 
         def job():
-            if body.reload_first:
+            if reload_first:
                 s.reload_source()
-            rep = fill_form(s, mapa, row, delay_ms=body.delay_ms, audit=ws.audit, form_key=body.form_key)
-            return rep, s.page.url
+            rep = fill_form(s, mapa, row, delay_ms=delay_ms, audit=ws.audit, form_key=form_key)
+            return rep, s.page.url, MOD.portal_info(s.page)
 
+        if ws.auto.en_marcha:
+            raise HTTPException(409, "Hay un lote automático en marcha: deténgalo antes de rellenar a mano.")
         with ws.lock:
-            report, url_rellenada = ws.worker.run(job)
-            ws.fila_rellenada = body.row_index
+            report, url_rellenada, portal = ws.worker.run(job)
+            ws.ultimo_relleno = MOD.resumen_relleno(report, row_index, portal)
+            ws.fila_rellenada = row_index
             # identidad común del expediente (la misma que calcula `preparar`): formulario + campo → valor escrito
-            ws.destino_rellenado = ws.registro.destino(url_rellenada, {
-                r.field_key: row.get(mapa.get(r.field_key) or "", "")
-                for r in report.results if r.method != "omitido" and mapa.get(r.field_key)})
-        return {"report": report.to_dict()}
+            escrito = {r.field_key: row.get(mapa.get(r.field_key) or "", "")
+                       for r in report.results if r.method != "omitido" and mapa.get(r.field_key)}
+            ws.destino_rellenado = ws.registro.destino(url_rellenada, escrito)
+            ws.destino_v1_rellenado = ws.registro.destino_v1(url_rellenada, escrito)
+        return report.to_dict()
 
     @app.post("/api/submit")
     def submit(body: SubmitIn) -> dict[str, Any]:
@@ -350,11 +426,20 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         if not ws.lock.acquire(timeout=0.5):
             raise HTTPException(409, "Ya hay un envío en marcha: espere su resultado. No se envía otra vez.")
         try:
+            if ws.modalidad == MOD.MANUAL:
+                raise HTTPException(409, "Modalidad manual: Forms no pulsa el botón. Revise la ventana del navegador y "
+                                         "envíe usted mismo (el envío queda registrado para comprobar el acuse).")
+            if ws.modalidad == MOD.AUTOMATICA:
+                raise HTTPException(409, "Modalidad automática: los envíos los hace el lote automático. Cambie a "
+                                         "«supervisada» para confirmar un expediente con ENVIAR.")
             if ws.fila_rellenada is None or not 0 <= ws.fila_rellenada < len(ws.rows):
                 raise HTTPException(403, "No hay un relleno revisado pendiente de envío (aprobación de un solo uso).")
             huella = ws.registro.huella(ws.rows[ws.fila_rellenada])
+            prep = ws.expediente_actual or {}
             return ws.worker.run(enviar_protegido, ws.session, body.phrase, ws.registro, huella, ws.audit, ws.diag,
-                                 destino=ws.destino_rellenado)
+                                 destino=ws.destino_rellenado, destino_v1=ws.destino_v1_rellenado,
+                                 referencia=prep.get("referencia") or MOD._referencia(ws.rows[ws.fila_rellenada]),
+                                 perfil=prep.get("perfil"))
         except OperacionBloqueada as exc:
             raise HTTPException(409, str(exc))
         except PermissionError as exc:
@@ -364,8 +449,96 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         finally:
             ws.lock.release()
 
+    # ------------------------------------------------------------- modalidades
+    @app.get("/api/modalidad")
+    def modalidad() -> dict[str, Any]:
+        return MOD.describir(ws)
+
+    @app.post("/api/modalidad")
+    def cambiar_modalidad(body: ModalidadIn) -> dict[str, Any]:
+        try:
+            MOD.cambiar(ws, body.modalidad)
+        except PermissionError as exc:
+            raise HTTPException(403, str(exc))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        ws.audit.log("modalidad_cambiada", codigo=ws.modalidad)
+        return MOD.describir(ws)
+
+    @app.get("/api/trabajo")
+    def trabajo() -> dict[str, Any]:
+        """Lo que la persona necesita ver sin abrir archivos: modalidad, expediente en curso, relleno y acuse."""
+        return MOD.trabajo(ws)
+
+    @app.post("/api/auto/iniciar")
+    def auto_iniciar(body: AutoIn) -> dict[str, Any]:
+        try:
+            MOD.iniciar_automatica(ws, body.mapping, body.filas, body.frase, body.delay_ms, body.form_key)
+        except PermissionError as exc:
+            raise HTTPException(403, str(exc))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        return ws.auto.publico()
+
+    @app.get("/api/auto/estado")
+    def auto_estado() -> dict[str, Any]:
+        return ws.auto.publico()
+
+    @app.post("/api/auto/detener")
+    def auto_detener() -> dict[str, Any]:
+        ws.auto.pedir_parada("detenida_por_la_persona")
+        return ws.auto.publico()
+
+    # ------------------------------------------------------- perfiles de formulario (E12)
+    @app.get("/api/perfiles-formulario")
+    def perfiles_formulario() -> list[dict[str, Any]]:
+        return PF.listar(ws.settings)
+
+    @app.post("/api/perfiles-formulario/importar")
+    def perfil_importar(body: PF.ImportarIn) -> dict[str, Any]:
+        r = PF.importar(ws.settings, body)
+        ws.audit.log("perfil_formulario_importado", codigo=r["perfil"])
+        return r
+
+    @app.get("/api/perfiles-formulario/{nombre}")
+    def perfil_detalle(nombre: str) -> dict[str, Any]:
+        return PF.detalle(ws.settings, nombre)
+
+    @app.post("/api/perfiles-formulario/{nombre}/correspondencias")
+    def perfil_corregir(nombre: str, body: PF.CorrespondenciasIn) -> dict[str, Any]:
+        r = PF.corregir(ws.settings, nombre, body)
+        ws.audit.log("perfil_formulario_corregido", codigo=r["perfil"], count=len(body.campos) + len(body.quitar))
+        return r
+
+    @app.post("/api/perfiles-formulario/{nombre}/aprobar")
+    def perfil_aprobar(nombre: str, body: PF.AprobarIn) -> dict[str, Any]:
+        r = PF.aprobar(ws.settings, nombre, body)
+        ws.audit.log("perfil_formulario_aprobado", codigo=r["perfil"])
+        return r
+
+    @app.post("/api/expediente/preparar")
+    def expediente_preparar(body: PF.PrepararIn, request: Request) -> dict[str, Any]:
+        if ws.auto.en_marcha:
+            raise HTTPException(409, "Hay un lote automático en marcha: deténgalo antes de preparar un expediente.")
+        r = PF.preparar(ws, body, rellenar)
+        ws.audit.log("expediente_preparado", codigo=r["perfil"], ok=r["envio_permitido"], count=len(r["faltan"]))
+        return r if con_valores(request) else dict(r, report=sin_valores(r["report"]))
+
+    @app.post("/api/expediente/descartar")
+    def expediente_descartar() -> dict[str, Any]:
+        """Cancelar: se cierra la ventana del formulario y se olvidan los datos del expediente (no envía nada)."""
+        if ws.auto.en_marcha:
+            ws.auto.pedir_parada("detenida_por_la_persona")
+        with ws.lock:
+            ws.close(cerrar_sesion_ne=False)
+            ws.descartar_datos()
+        ws.audit.log("expediente_descartado")
+        return {"descartado": True}
+
     @app.get("/api/screenshot")
-    def screenshot() -> FileResponse:
+    def screenshot(request: Request) -> FileResponse:
+        if not con_valores(request):
+            raise HTTPException(403, "La captura contiene datos personales: solo para la interfaz de este puesto.")
         if ws.session is None or not ws.session.loaded:
             raise HTTPException(400, "No hay página cargada.")
         # Se devuelve en memoria: la captura contiene datos personales y no se guarda en disco
@@ -410,10 +583,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     def close() -> dict[str, bool]:
         with ws.lock:
             ws.close()
-            ws.analysis = None
-            ws.rows = []          # los datos personales solo viven en memoria: se descartan
-            ws.proposals = []
-            ws.fila_rellenada = None
+            ws.descartar_datos()  # los datos personales solo viven en memoria: se descartan
         return {"closed": True}
 
     return app
@@ -429,11 +599,22 @@ def main() -> None:
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--no-open", action="store_true", help="no abrir el navegador automáticamente")
     args = ap.parse_args()
+    app = create_app()
+    ws = app.state.ws
     url = f"http://127.0.0.1:{args.port}/"
+    # El testigo de la sesión va en el fragmento (#): no viaja en peticiones ni queda en registros del servidor.
+    url_sesion = f"{url}#sesion={ws.sesion}"
+    try:      # para un lanzador que abra el navegador por su cuenta (--no-open); carpeta de datos de esta cuenta
+        p = Path(ws.settings.data_dir) / "interfaz_sesion.url"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(url_sesion, encoding="utf-8")
+        os.chmod(p, 0o600)
+    except OSError:
+        pass
     if not args.no_open:
-        threading.Timer(1.5, lambda: webbrowser.open(url)).start()
+        threading.Timer(1.5, lambda: webbrowser.open(url_sesion)).start()
     print(f"Conector de formularios en {url}  (Ctrl+C para salir)")
-    uvicorn.run(create_app(), host="127.0.0.1", port=args.port, log_level="warning")
+    uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning")
 
 
 if __name__ == "__main__":

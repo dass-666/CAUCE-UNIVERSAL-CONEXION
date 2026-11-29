@@ -36,6 +36,7 @@ def fill_form(session: BrowserSession, mapping: dict[str, Optional[str]], row: d
     analysis = session.inspect()
     report = FillReport(ok=False, stopped_before_submit=True)
     session.submit_armed = False        # un envío posterior exige ESTE relleno revisado (H1)
+    session.relleno_ok = False          # y que haya quedado verificado sin diferencias
     if analysis.safety.blocked:
         report.blocked, report.blocked_reasons = True, analysis.safety.reasons
         audit.log("fill_blocked", reasons=analysis.safety.reasons, source_label=analysis.source_label)
@@ -89,6 +90,7 @@ def fill_form(session: BrowserSession, mapping: dict[str, Optional[str]], row: d
             try:
                 out = typer.apply(f, value)
                 res.method, res.keystrokes = out["method"], out["keystrokes"]
+                res.focus_retries = typer.reintentos_por_foco if out["method"] == "teclado_secuencial" else 0
                 res.expected = out["applied"]
                 if out.get("insert_text_fallbacks"):
                     res.detail = (f"{out['insert_text_fallbacks']} carácter(es) enviados con insertText "
@@ -96,12 +98,15 @@ def fill_form(session: BrowserSession, mapping: dict[str, Optional[str]], row: d
                 verify_field(session.page, f, res, out["applied"])
             except FillError as exc:
                 res.status, res.detail = "error", str(exc)
+                res.focus_retries = typer.reintentos_por_foco
             except Exception as exc:  # error de Playwright: campo tapado, desaparecido, etc.
                 res.status, res.detail = "error", f"{type(exc).__name__}: {str(exc).splitlines()[0][:200]}"
             done[f.key] = res
             progressed = True
             audit.log("field_filled", field_key=f.key, type=f.type, method=res.method,
-                      status=res.status, chars=res.keystrokes)
+                      status=res.status, chars=res.keystrokes, focus_retries=res.focus_retries)
+            if res.focus_retries:
+                audit.log("field_focus_lost", field_key=f.key, status=res.status, focus_retries=res.focus_retries)
             if f.type in CHOICE_TYPES:
                 if session.settle() > 0:
                     rescan = True
@@ -119,6 +124,10 @@ def fill_form(session: BrowserSession, mapping: dict[str, Optional[str]], row: d
         if res.method != "omitido" and key in final_fields:
             verify_field(session.page, final_fields[key], res, res.expected)
 
+    for res in done.values():           # que se vea en el informe aunque la verificación reescriba el detalle
+        if res.focus_retries and res.status != "error":
+            aviso = "se reescribió tras perder el foco"
+            res.detail = f"{res.detail}; {aviso}" if res.detail and aviso not in res.detail else (res.detail or aviso)
     late_keys = {r.field_key for r in late_pending}
     report.results = list(done.values()) + [r for r in late_pending if r.field_key not in done]
     report.confirmations = check_confirmations(list(all_fields.values()), done)
@@ -129,6 +138,7 @@ def fill_form(session: BrowserSession, mapping: dict[str, Optional[str]], row: d
     report.duration_ms = int((time.monotonic() - t0) * 1000)
     session.observe_submits()
     session.submit_armed = True
+    session.relleno_ok = report.ok      # con diferencias, ENVIAR (y la automática) se niegan; la persona decide
     if screenshot_path:
         report.screenshot = session.screenshot(screenshot_path)
     audit.log("fill_done", ok=report.ok, count=len(filled), duration_ms=report.duration_ms,
@@ -179,6 +189,8 @@ def submit_with_human_confirmation(session: BrowserSession, confirmation_phrase:
         raise PermissionError("Modo de integración: el conector no envía formularios.")
     if not session.submit_armed:
         raise PermissionError("No hay un relleno revisado pendiente de envío (aprobación de un solo uso).")
+    if not getattr(session, "relleno_ok", False):
+        raise PermissionError("El formulario no quedó como se esperaba (algún campo tiene diferencias o quedó sin rellenar): no se envía. Revise los campos marcados y vuelva a rellenar.")
     analysis = session.inspect()
     if analysis.safety.blocked:
         raise PermissionError("La página requiere intervención humana directa: envíe desde el navegador.")

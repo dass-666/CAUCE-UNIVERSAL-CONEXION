@@ -272,9 +272,10 @@ def _preparar(run: _Corrida, sol: dict, perfil: dict, settings: Settings, reloj,
         raise _Parar("error_interno", "ERROR_INTERNO")
     huella_reg = huella_preparacion_registro(registro, form["url"], sol["campos"])
     # identidad común con la interfaz: mismo formulario y mismas claves de campo de la página → mismos valores
-    destino_reg = registro.destino(form["url"], {integ["campos"][l]: v for l, v in sol["campos"].items()})
+    escrituras = {integ["campos"][l]: v for l, v in sol["campos"].items()}
+    destino_reg = registro.destino(form["url"], escrituras)
     try:
-        registro.comprobar(huella_reg, destino_reg)
+        registro.comprobar(huella_reg, destino_reg, registro.destino_v1(form["url"], escrituras))
     except OperacionBloqueada as exc:
         print(f"OPERACION_PREVIA {exc.codigo}", file=sys.stderr)      # código fijo, sin datos
         raise _Parar("detenido_intervencion_humana", "INTERVENCION_HUMANA_REQUERIDA")
@@ -385,6 +386,14 @@ def principal(argumentos: Optional[list[str]] = None) -> int:
             signal.signal(s, _terminar)
         except (ValueError, OSError):
             pass
+    from . import proxy_salida
+    try:
+        if proxy_salida.url() is not None and not proxy_salida.hay_clave():
+            # Proxy de salida de Monitor: la clave de la sesión llega en la primera línea (no en argumentos ni entorno)
+            proxy_salida.fijar_clave(sys.stdin.readline(1024))
+    except proxy_salida.ProxyNoDisponible:
+        sys.stderr.write("PROXY_NO_DISPONIBLE\n")           # código fijo: nunca la clave ni la URL
+        return C.SALIDA["error_interno"]
     texto = sys.stdin.read(MAX_ENTRADA + 1)
     if len(texto) > MAX_ENTRADA:
         return C.SALIDA["rechazado_solicitud_invalida"]

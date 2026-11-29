@@ -59,5 +59,7 @@ pre { white-space: pre-wrap; font-size: .78rem; max-height: 300px; overflow: aut
 .revision { margin-top: 10px; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--err); color: var(--err); background: var(--panel); }
 .revision ul { margin: 6px 0 0 18px; padding: 0; color: var(--text); }
 .estado.confirmada { color: var(--ok); } .estado.incierta, .estado.en_curso { color: var(--err); }
-.estado.no_enviada, .estado.revisada { color: var(--muted); } .estado.rechazada { color: var(--warn); }
+.estado.no_enviada, .estado.revisada { color: var(--muted); } .estado.sin_determinar { color: var(--err); } .estado.rechazada { color: var(--warn); }
 button:disabled { opacity: .55; cursor: not-allowed; }
+.cuadro { border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; margin: 8px 0; background: var(--chip); }
+.cuadro .ok { color: var(--ok); } .cuadro .error { color: var(--err); } .cuadro .aviso { color: var(--warn); }
