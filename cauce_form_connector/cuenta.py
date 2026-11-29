@@ -12,12 +12,27 @@ Es la parte de Forms; la sonda de Monitor (que lanza Forms como otra cuenta y ve
 """
 from __future__ import annotations
 
-import getpass
 import json
 import os
 import secrets
+import sys
 from pathlib import Path
 from typing import Any
+
+
+def usuario_del_proceso() -> str:
+    """Identidad del TOKEN del proceso, no de variables de entorno (que se pueden falsear o faltar: el lanzador aislado
+    de Monitor da un entorno sin USERNAME y `getpass.getuser()` fallaba)."""
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+        n = wintypes.DWORD(257)
+        buf = ctypes.create_unicode_buffer(n.value)
+        if not ctypes.windll.advapi32.GetUserNameW(buf, ctypes.byref(n)):
+            raise OSError(ctypes.get_last_error(), "GetUserNameW")
+        return buf.value
+    import pwd
+    return pwd.getpwuid(os.geteuid()).pw_name
 
 
 def _escribible(d: Path) -> tuple[bool, str]:
@@ -54,7 +69,7 @@ def comprobar(settings: Any, debe_denegar: list[str]) -> dict:
     audit_dir = Path(settings.audit_path).parent
     propias = {"datos": settings.data_dir, "perfiles": settings.profiles_dir, "formularios": settings.formularios_dir,
                "auditoria": str(audit_dir), "temporales": str(Path(settings.data_dir) / "tmp")}
-    out: dict[str, Any] = {"cuenta": getpass.getuser(), "carpetas": {}, "navegador": None, "denegadas": {}, "fallos": []}
+    out: dict[str, Any] = {"cuenta": usuario_del_proceso(), "carpetas": {}, "navegador": None, "denegadas": {}, "fallos": []}
     for nombre, ruta in propias.items():
         p = Path(ruta)
         ok, motivo = _escribible(p)

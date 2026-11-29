@@ -227,3 +227,22 @@ def test_cada_folio_queda_asociado_a_su_referencia_y_perfil(puesto, portal):    
     from cauce_form_connector.operaciones import RegistroOperaciones
     reg = RegistroOperaciones(ws.settings.data_dir)
     assert {o.get("referencia") for o in reg.lista(10)} == {reg.marca_referencia("EXP-0041"), reg.marca_referencia("EXP-0042")}
+
+
+def test_comprobar_cuenta_sin_variables_de_usuario(tmp_path):
+    """Regresión (MSI, cuenta real): el lanzador aislado de Monitor da un entorno sin USERNAME; la identidad se lee del
+    proceso (GetUserNameW en Windows), no de variables que pueden faltar o falsearse."""
+    env = {k: v for k, v in os.environ.items() if k.upper() not in ("USERNAME", "USER", "LOGNAME", "LNAME")}
+    env.update({"CAUCE_FORMS_DATA_DIR": str(tmp_path / "forms"), "CAUCE_PROFILES_DIR": str(tmp_path / "perfiles"),
+                "CAUCE_FORMULARIOS_DIR": str(tmp_path / "formularios"), "CAUCE_AUDIT_PATH": str(tmp_path / "a.jsonl")})
+    env["USERNAME"] = env["USER"] = "suplantado"            # y una variable falsa no cambia la identidad
+    r = subprocess.run([sys.executable, "-m", "cauce_form_connector", "comprobar-cuenta"], cwd=ROOT, env=env,
+                       capture_output=True, text=True, timeout=60)
+    datos = json.loads(r.stdout)
+    from cauce_form_connector.cuenta import usuario_del_proceso
+    assert datos["cuenta"] == usuario_del_proceso() != "suplantado"
+    assert r.returncode in (0, 3) and datos["veredicto"] in ("OK", "NO_APTA")
+    del env["USERNAME"], env["USER"]
+    r = subprocess.run([sys.executable, "-m", "cauce_form_connector", "comprobar-cuenta"], cwd=ROOT, env=env,
+                       capture_output=True, text=True, timeout=60)
+    assert json.loads(r.stdout)["cuenta"] == usuario_del_proceso(), r.stderr[-500:]
