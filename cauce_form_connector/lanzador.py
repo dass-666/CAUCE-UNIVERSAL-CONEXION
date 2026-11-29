@@ -62,7 +62,11 @@ def carpeta_datos() -> Path:
     for sub in ("analisis", "perfiles", "logs", "config", "estado", "fuentes", "formularios"):
         (d / sub).mkdir(parents=True, exist_ok=True)
     if nueva and os.name == "nt":   # acceso solo para el usuario actual
-        usuario = os.environ.get("USERNAME", "")
+        try:        # identidad del proceso, no la variable USERNAME (puede faltar o no ser la real)
+            from .cuenta import usuario_del_proceso
+            usuario = usuario_del_proceso()
+        except OSError:
+            usuario = ""
         if usuario:
             subprocess.run(["icacls", str(d), "/inheritance:r", "/grant:r", f"{usuario}:(OI)(CI)F"],
                            capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
