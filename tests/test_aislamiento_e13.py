@@ -36,6 +36,15 @@ def _settings(tmp_path) -> Settings:
     return s
 
 
+def _matar_arbol(p: subprocess.Popen) -> None:
+    """Terminación forzada del proceso y de todos sus hijos (Chromium), sin cierre ordenado."""
+    if sys.platform == "win32":
+        subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True)
+    else:
+        os.killpg(p.pid, signal.SIGKILL)
+    p.wait(15)
+
+
 # ------------------------------------------------------------------ temporales y cierre inesperado
 @pytest.mark.browser
 def test_chromium_usa_su_carpeta_propia_y_se_borra_al_cerrar(tmp_path):
@@ -64,17 +73,17 @@ b.page.set_content("<input id=x value='Persona Ficticia Huerfana'>")
 print(b._tmp, flush=True)
 time.sleep(120)
 '''
-    p = subprocess.Popen([sys.executable, "-c", hijo, str(datos)], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                         start_new_session=True, env=dict(os.environ))
+    grupo = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if sys.platform == "win32"
+             else {"start_new_session": True})
+    p = subprocess.Popen([sys.executable, "-c", hijo, str(datos)], cwd=ROOT, stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE, text=True, env=dict(os.environ), **grupo)
     try:
         linea = p.stdout.readline().strip()
         assert linea, p.stderr.read()[-2000:] if p.poll() is not None else "sin salida"
         d = Path(linea)
         assert d.is_dir() and d.parent.parent == temporales.raiz(_settings(tmp_path))
     finally:
-        os.killpg(p.pid, signal.SIGKILL)          # el proceso y su Chromium, como un corte de luz
-        p.wait(10)
-    time.sleep(0.5)
+        _matar_arbol(p)                             # el proceso y su Chromium, como un corte de luz
     assert d.parent.exists()                         # el cierre inesperado la dejó
     # otra carpeta de un proceso que sigue vivo no se toca
     vivo = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
@@ -82,8 +91,13 @@ time.sleep(120)
         ajena = datos / "tmp" / f"run_{vivo.pid}_abcd1234"
         ajena.mkdir(parents=True)
         (ajena / "dueno.json").write_text(json.dumps({"pid": vivo.pid}), "utf-8")
-        r = temporales.barrer_huerfanas(_settings(tmp_path))
-        assert r["borradas"] >= 1 and not d.parent.exists() and ajena.exists()
+        # Windows libera los archivos de Chromium unos instantes después de matar sus procesos: se reintenta
+        for _ in range(40):
+            temporales.barrer_huerfanas(_settings(tmp_path))
+            if not d.parent.exists():
+                break
+            time.sleep(0.5)
+        assert not d.parent.exists() and ajena.exists()
     finally:
         vivo.kill()
         vivo.wait(5)
@@ -147,7 +161,12 @@ def test_sin_fuga_entre_expedientes_y_nada_personal_en_disco(puesto, portal, tmp
     for raiz_ in [tmp_path] + ([temporales.actual()] if temporales.actual() else []):
         for f in Path(raiz_).rglob("*"):
             if f.is_file():
-                contenido = f.read_bytes()
+                try:
+                    contenido = f.read_bytes()
+                except PermissionError:
+                    # Windows: el candado de «Forms en marcha» (byte 0 bloqueado mientras el proceso vive). Está vacío.
+                    assert f.name == "operaciones.vivo" and f.stat().st_size == 0, f.name
+                    continue
                 for v in valores:
                     assert v.encode() not in contenido, f"{f.name} contiene un dato del expediente"
 
@@ -162,7 +181,9 @@ def test_comprobar_cuenta(tmp_path):
     r = cuenta.comprobar(s, [str(monitor / "data")])
     assert r["veredicto"] == "NO_APTA" and r["denegadas"][str(monitor / "data")] == "LEGIBLE"
     assert cuenta.comprobar(s, [str(tmp_path / "no_existe")])["denegadas"][str(tmp_path / "no_existe")] == "NO_EXISTE"
-    if os.geteuid() != 0:                      # root lo lee todo: la denegación solo se puede probar sin root
+    # Denegación con permisos POSIX (sin root, que lo lee todo). En Windows la prueba real es con la cuenta del
+    # conector y sus ACL, en la MSI.
+    if hasattr(os, "geteuid") and os.geteuid() != 0:
         os.chmod(monitor / "data", 0)
         try:
             r = cuenta.comprobar(s, [str(monitor / "data")])
