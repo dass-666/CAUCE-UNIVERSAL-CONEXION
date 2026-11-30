@@ -184,17 +184,17 @@ def test_revision_del_operador_desde_otro_proceso_no_se_pierde(tmp_path):
     forms = _reg(tmp_path)
     op = forms.iniciar(forms.huella(FILA), "x", None, None)
     forms.cerrar(op["id"], INCIERTA, "resultado_desconocido")
-    env = dict(os.environ, CAUCE_FORMS_DATA_DIR=str(tmp_path / "datos"), CAUCE_AUDIT_PATH=str(tmp_path / "audit.jsonl"))
+    env = dict(os.environ, PYTHONIOENCODING="utf-8", CAUCE_FORMS_DATA_DIR=str(tmp_path / "datos"), CAUCE_AUDIT_PATH=str(tmp_path / "audit.jsonl"))
     r = subprocess.run([sys.executable, "-m", "cauce_form_connector", "operaciones", "revisar", op["id"], "--nota",
                         "Comprobado en el portal: no consta", "--confirmar", op["id"], "--resultado", "no_recibido"], env=env, capture_output=True,
-                       text=True, cwd=str(Path(__file__).resolve().parents[1]))
+                       text=True, encoding="utf-8", errors="replace", cwd=str(Path(__file__).resolve().parents[1]))
     assert r.returncode == 0, r.stderr
     assert forms.get(op["id"])["estado"] == REVISADA          # Forms adopta la versión del operador
     otra = forms.iniciar(forms.huella(dict(FILA, expediente="EXP-0002")), "x", None, None)   # y escribe encima
     assert _reg(tmp_path).get(op["id"])["estado"] == REVISADA
     assert _reg(tmp_path).get(otra["id"]) is not None
     r = subprocess.run([sys.executable, "-m", "cauce_form_connector", "operaciones", "revisar", op["id"], "--nota",
-                        "otra vez", "--confirmar", "op_mal"], env=env, capture_output=True, text=True,
+                        "otra vez", "--confirmar", "op_mal"], env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
                        cwd=str(Path(__file__).resolve().parents[1]))
     assert r.returncode == 1 and "No se revisó nada" in r.stderr
 
@@ -214,9 +214,9 @@ def test_la_orden_de_operador_no_convierte_en_incierta_la_operacion_viva_de_form
     import subprocess
     forms = RegistroOperaciones(tmp_path / "datos", dueno=True)
     op = forms.iniciar(forms.huella(FILA), "x", None, None)
-    env = dict(os.environ, CAUCE_FORMS_DATA_DIR=str(tmp_path / "datos"), CAUCE_AUDIT_PATH=str(tmp_path / "audit.jsonl"))
+    env = dict(os.environ, PYTHONIOENCODING="utf-8", CAUCE_FORMS_DATA_DIR=str(tmp_path / "datos"), CAUCE_AUDIT_PATH=str(tmp_path / "audit.jsonl"))
     r = subprocess.run([sys.executable, "-m", "cauce_form_connector", "operaciones", "listar"], env=env,
-                       capture_output=True, text=True, cwd=str(Path(__file__).resolve().parents[1]))
+                       capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=str(Path(__file__).resolve().parents[1]))
     assert r.returncode == 0, r.stderr
     assert forms.get(op["id"])["estado"] == EN_CURSO
     forms.cerrar(op["id"], CONFIRMADA, "acuse_verificado", "LAB-00001-ABCD")      # el envío termina bien
@@ -294,7 +294,7 @@ def test_windows_permisos_efectivos_solo_usuario_y_system(tmp_path):
     r.iniciar(r.huella(FILA), "x", None, None)
     assert r.proteccion == "acl_usuario"
     for nombre in ("huella.key", "operaciones.json"):
-        out = subprocess.run(["icacls", str(tmp_path / "datos" / nombre)], capture_output=True, text=True).stdout
+        out = subprocess.run(["icacls", str(tmp_path / "datos" / nombre)], capture_output=True, text=True, encoding="utf-8", errors="replace").stdout
         print(out)
         # lo heredado (I) viene solo de la carpeta de estado, que ya no hereda de arriba: nadie más tiene acceso
         for ajeno in ("Authenticated Users", "BUILTIN\\Users", "Everyone"):

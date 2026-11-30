@@ -158,6 +158,14 @@
         <button id="btn-preparar">Preparar expediente</button>
       </div>
       <div id="preparar-msg" class="msg" role="status"></div>
+      <h4>Verificar un envío incierto (consulta de solo lectura)</h4>
+      <p class="ayuda">Si el perfil declara una consulta oficial de solo lectura, Forms busca en el sistema de destino el registro del expediente de arriba. Nunca reenvía: si no consta, sigue «incierto».</p>
+      <div class="linea">
+        <input id="verif-token" type="password" placeholder="Credencial de consulta (se guarda solo en este puesto)" autocomplete="off">
+        <button id="btn-verif-token">Guardar credencial</button>
+        <button id="btn-conciliar">Verificar envíos inciertos de este expediente</button>
+      </div>
+      <div id="conciliar-msg" class="msg" role="status"></div>
     </div>
   </section>
 

@@ -92,6 +92,8 @@ def huella_correspondencias(cfg: dict) -> str:
                                                            "formatos_fecha")}
     if cfg.get("consultas_lectura"):              # E15: aprobar también QUÉ consultas POST se dejan salir
         datos["consultas_lectura"] = sorted(cfg["consultas_lectura"])
+    if cfg.get("verificacion"):                   # E15: y CÓMO se verifica un envío (consulta de solo lectura)
+        datos["verificacion"] = cfg["verificacion"]
     datos["url"] = url_limpia(cfg.get("url"))
     datos["formulario_id"] = str(cfg.get("formulario_id") or "")
     canon = json.dumps(datos, ensure_ascii=False, sort_keys=True)
@@ -169,7 +171,15 @@ def detalle(settings: Any, nombre: str) -> dict:
     return {"archivo": nombre, "perfil": cfg["perfil"], "formulario_id": cfg["formulario_id"], "nombre": cfg.get("nombre"),
             "url": cfg["url"], "campos": campos,
             "pendientes_revision": [x for x in pend.values() if x.get("nombre_logico") not in cfg["campos_formulario"]],
-            "rutas_expediente": sorted(M.ESQUEMA) + [P.MANUAL, P.VACIO], **estado(cfg, settings)}
+            "rutas_expediente": sorted(M.ESQUEMA) + [P.MANUAL, P.VACIO],
+            # E15: lo que también se aprueba (para revisarlo y para completar el perfil sin rehacerlo)
+            "consultas_lectura": list(cfg.get("consultas_lectura") or []), "verificacion": cfg.get("verificacion"),
+            "verificacion_con_credencial": _hay_credencial(settings, cfg["perfil"]), **estado(cfg, settings)}
+
+
+def _hay_credencial(settings: Any, perfil: str) -> bool:
+    from .. import verificacion_lectura as VL
+    return VL.hay_credencial(settings.data_dir, perfil)
 
 
 def importar(settings: Any, body: ImportarIn) -> dict:
@@ -186,6 +196,11 @@ def importar(settings: Any, body: ImportarIn) -> dict:
     try:
         P.cargar_formulario(tmp)
         consultas_validas(body.perfil.get("consultas_lectura"))
+        try:
+            from .. import verificacion_lectura as VL
+            VL.validar(body.perfil.get("verificacion"))
+        except ValueError as exc:
+            raise P.ConfigInvalida(str(exc)) from None
         UrlPolicy.load(settings.allowed_hosts_file).check(body.perfil["url"], True)   # dominio en la lista
     except P.ConfigInvalida as exc:
         tmp.unlink(missing_ok=True)
@@ -474,3 +489,51 @@ def preparar(ws: Any, body: PrepararIn, rellenar) -> dict:
         from ..etapas import publico
         out["etapas"] = publico(ws.ultimas_etapas)
     return out
+
+
+# ------------------------------------------------------------------------------- E15 · conciliación por consulta de lectura
+class ConciliarIn(BaseModel):
+    perfil: str
+    expediente: dict
+
+
+def conciliar(ws: Any, oid: str, body: ConciliarIn) -> dict:
+    """Concilia una operación INCIERTA con la consulta de solo lectura del perfil aprobado. No abre el formulario ni
+    reenvía nada: comprueba que el expediente es el de la operación (misma huella) y pregunta al sistema de destino."""
+    from .. import verificacion_lectura as VL
+    from ..operaciones import INCIERTA
+    settings = ws.settings
+    o = ws.registro.get(oid)
+    if o is None:
+        raise HTTPException(404, "Operación inexistente.")
+    if o["estado"] != INCIERTA:
+        return {"operacion": o["id"], "estado": o["estado"], "cambio": False}
+    cfg = _cargar(settings, body.perfil)
+    if estado(cfg, settings)["estado"] != "aprobado":
+        raise HTTPException(409, "El perfil no está aprobado: no se usa para conciliar.")
+    if o.get("perfil") and o["perfil"] != cfg["perfil"]:
+        raise HTTPException(409, "La operación es de otro perfil.")
+    verif = cfg.get("verificacion")
+    if not verif:
+        raise HTTPException(409, "El perfil no declara una consulta de verificación de solo lectura.")
+    token = VL._leer_credencial(settings.data_dir, cfg["perfil"])
+    if not token:
+        raise HTTPException(409, "Falta la credencial de consulta de este perfil en el puesto.")
+    info = P.info_perfil(cfg, settings) or {}
+    cfg = {**cfg, "equivalencias": info.get("equivalencias") or cfg.get("equivalencias") or {},
+           "formatos_fecha": info.get("formatos_fecha") or cfg.get("formatos_fecha") or {}}
+    valores, _faltan = P.extraer_campos(body.expediente, cfg)
+    if ws.registro.huella(dict(valores)) != o.get("huella"):
+        raise HTTPException(409, "Ese expediente no es el de la operación: no se concilia.")
+    logico = next((l for l, r in cfg["campos_expediente"].items() if r == verif["dato"]), None)
+    valor = valores.get(logico) if logico else None
+    if not valor:
+        raise HTTPException(409, f"El expediente no trae «{verif['dato']}» para buscar.")
+    apr = _aprobacion(settings, cfg["perfil"]) or {}
+    r = VL.buscar(apr.get("url_completa") or cfg["url"], verif, str(valor), token, desde=o.get("creada"))
+    if r["resultado"] == "una":
+        op = ws.registro.confirmar_por_consulta(oid, r["folio"])
+        return {"operacion": op["id"], "estado": op["estado"], "folio": op["folio"], "cambio": True,
+                "coincidencias": 1}
+    return {"operacion": oid, "estado": o["estado"], "cambio": False, "coincidencias": r.get("coincidencias", 0),
+            "motivo": {"ninguna": "sin_constancia", "varias": "varias_coincidencias"}.get(r["resultado"], r.get("error"))}

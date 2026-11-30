@@ -701,3 +701,28 @@ function asistentePerfil() {
     } catch (e) { msg(e.message, true); }
   });
 }
+
+// ---------------------------------------------------------------- E15 · verificación por consulta de solo lectura
+$("#btn-verif-token").addEventListener("click", async () => {
+  if (!perfilSel.archivo) return msg($("#conciliar-msg"), "Elija un perfil.", "error");
+  try {
+    await postJSON(`/api/perfiles-formulario/${encodeURIComponent(perfilSel.archivo)}/credencial-verificacion`, { token: $("#verif-token").value });
+    $("#verif-token").value = "";
+    msg($("#conciliar-msg"), "Credencial guardada en este puesto.", "ok");
+  } catch (e) { msg($("#conciliar-msg"), e.message, "error"); }
+});
+$("#btn-conciliar").addEventListener("click", async () => {
+  const f = $("#expediente-archivo").files[0], out = $("#conciliar-msg");
+  if (!perfilSel.archivo || !f) return msg(out, "Elija el perfil y el expediente.", "error");
+  let expediente;
+  try { expediente = JSON.parse(await f.text()); } catch (_) { return msg(out, "El expediente no es JSON.", "error"); }
+  const ops = ((await api("/api/operaciones")).operaciones || []).filter((o) => o.estado === "incierta" && o.perfil === (perfilSel.detalle || {}).perfil);
+  if (!ops.length) return msg(out, "No hay envíos inciertos de este perfil.", "info");
+  const res = [];
+  for (const o of ops) {
+    try { const r = await postJSON(`/api/operaciones/${o.id}/conciliar`, { perfil: perfilSel.archivo, expediente });
+      res.push(r.cambio ? `${o.id}: confirmada (${r.folio})` : `${o.id}: sigue incierta (${r.motivo})`); }
+    catch (e) { res.push(`${o.id}: ${e.message}`); }
+  }
+  msg(out, res.join(" · "), "info"); refrescarOperaciones();
+});

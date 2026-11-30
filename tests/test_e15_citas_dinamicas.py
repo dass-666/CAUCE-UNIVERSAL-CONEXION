@@ -66,6 +66,7 @@ AVISOS = {
 class Sitio:
     def __init__(self, aviso="informativa", horas=("09:00", "09:30"), boton="Confirmar"):
         self.boton = boton
+        self.citas, self.consultas_api, self.registrar_crea = [], [], True
         self.contador = {"horas": 0, "registrar": 0, "otra": 0}
         self.horas = list(horas)
         yo = self
@@ -80,6 +81,15 @@ class Sitio:
                 self.wfile.write(b)
 
             def do_GET(self):  # noqa: N802
+                if self.path.startswith("/api/citas"):
+                    yo.consultas_api.append((self.command, self.headers.get("Authorization")))
+                    if self.headers.get("Authorization") != "Bearer token-lectura":
+                        self.send_response(401)
+                        self.end_headers()
+                        return
+                    from urllib.parse import parse_qs, urlsplit
+                    q = parse_qs(urlsplit(self.path).query).get("q", [""])[0]
+                    return self._json([c for c in yo.citas if c["customer"]["email"] == q])
                 b = PAGINA.replace("__AVISO__", AVISOS[yo.aviso]).replace(">Confirmar<", f">{yo.boton}<").encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -96,6 +106,9 @@ class Sitio:
                     yo.contador["otra"] += 1
                     return self._json({"ok": True})
                 yo.contador["registrar"] += 1
+                if yo.registrar_crea:
+                    yo.citas.append({"id": 41 + len(yo.citas), "book": "2099-01-01 10:00:00",
+                                     "customer": {"email": "ana@example.test"}})
                 return self._json({"ok": True})
 
             def log_message(self, *a):
@@ -334,3 +347,56 @@ def test_confirmacion_supervisada_con_boton_de_javascript_y_sin_duplicado(puesto
                                                        "por_etapas": True, "delay_ms": 0}, timeout=T)
     e2 = httpx.post(base + "/api/submit", json={"phrase": "ENVIAR"}, timeout=T)
     assert e2.status_code in (403, 409) and sitio.contador["registrar"] == 1, e2.text
+
+
+def _perfil_verificable(url):
+    p = _perfil(url, ["/consulta/horas"])
+    p["verificacion"] = {"url": "/api/citas", "parametro": "q", "dato": "correo", "campo_dato": "customer.email",
+                         "campo_id": "id", "campo_alta": "book", "prefijo_folio": "CITA"}
+    return p
+
+
+def _enviar_supervisado(base):
+    httpx.post(base + "/api/modalidad", json={"modalidad": "supervisada"}, timeout=T)
+    r = httpx.post(base + "/api/expediente/preparar", json={"perfil": "citas_ficticias", "expediente": EXP,
+                                                           "por_etapas": True, "delay_ms": 0}, timeout=T)
+    assert r.json()["envio_permitido"] is True, r.text
+    assert httpx.post(base + "/api/submit", json={"phrase": "ENVIAR"}, timeout=T).status_code == 200
+    return next(o for o in httpx.get(base + "/api/operaciones").json()["operaciones"] if o["perfil"] == "citas_ficticias")
+
+
+@pytest.mark.browser
+def test_conciliar_por_consulta_de_solo_lectura_sin_reenviar(puesto, sitio):
+    ws, base = puesto
+    _aprobar(base, _perfil_verificable(sitio.url))
+    op = _enviar_supervisado(base)
+    assert op["estado"] == "incierta" and sitio.contador["registrar"] == 1
+    # sin credencial no se consulta
+    r = httpx.post(base + f"/api/operaciones/{op['id']}/conciliar", json={"perfil": "citas_ficticias", "expediente": EXP}, timeout=T)
+    assert r.status_code == 409 and "credencial" in r.text
+    assert httpx.post(base + "/api/perfiles-formulario/citas_ficticias/credencial-verificacion",
+                      json={"token": "token-lectura"}, timeout=T).json() == {"guardada": True}
+    # otro expediente: no se concilia
+    otro = dict(EXP, correo="otra@example.test")
+    r = httpx.post(base + f"/api/operaciones/{op['id']}/conciliar", json={"perfil": "citas_ficticias", "expediente": otro}, timeout=T)
+    assert r.status_code == 409 and "no es el de la operación" in r.text
+    r = httpx.post(base + f"/api/operaciones/{op['id']}/conciliar", json={"perfil": "citas_ficticias", "expediente": EXP}, timeout=T)
+    assert r.status_code == 200 and r.json()["cambio"] is True and r.json()["folio"] == "CITA-41", r.text
+    assert all(m == "GET" for m, _ in sitio.consultas_api)                    # solo lectura
+    assert sitio.contador["registrar"] == 1                                    # nada reenviado
+    # confirmada: el mismo expediente tampoco se vuelve a enviar
+    httpx.post(base + "/api/expediente/preparar", json={"perfil": "citas_ficticias", "expediente": EXP,
+                                                       "por_etapas": True, "delay_ms": 0}, timeout=T)
+    assert httpx.post(base + "/api/submit", json={"phrase": "ENVIAR"}, timeout=T).status_code in (403, 409)
+    assert sitio.contador["registrar"] == 1
+
+
+@pytest.mark.browser
+def test_sin_constancia_sigue_incierta(puesto, sitio):
+    ws, base = puesto
+    sitio.registrar_crea = False                       # el sitio «no guardó» la cita
+    _aprobar(base, _perfil_verificable(sitio.url))
+    op = _enviar_supervisado(base)
+    httpx.post(base + "/api/perfiles-formulario/citas_ficticias/credencial-verificacion", json={"token": "token-lectura"}, timeout=T)
+    r = httpx.post(base + f"/api/operaciones/{op['id']}/conciliar", json={"perfil": "citas_ficticias", "expediente": EXP}, timeout=T)
+    assert r.json()["cambio"] is False and r.json()["motivo"] == "sin_constancia" and r.json()["estado"] == "incierta"

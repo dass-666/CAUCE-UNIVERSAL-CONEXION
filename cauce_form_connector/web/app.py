@@ -619,6 +619,25 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     def perfil_detalle(nombre: str) -> dict[str, Any]:
         return PF.detalle(ws.settings, nombre)
 
+    @app.post("/api/perfiles-formulario/{nombre}/credencial-verificacion")
+    def perfil_credencial(nombre: str, body: dict) -> dict[str, Any]:
+        """E15: la persona guarda en el puesto la credencial de la consulta de SOLO LECTURA del perfil (no se devuelve)."""
+        from .. import verificacion_lectura as VL
+        PF._ruta(ws.settings, nombre)
+        try:
+            VL.guardar_credencial(ws.settings.data_dir, nombre, str((body or {}).get("token") or ""))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        ws.audit.log("credencial_verificacion_guardada", codigo=nombre)
+        return {"guardada": True}
+
+    @app.post("/api/operaciones/{oid}/conciliar")
+    def conciliar(oid: str, body: PF.ConciliarIn) -> dict[str, Any]:
+        """E15: concilia una operación incierta con la consulta de solo lectura del perfil. Nunca reenvía."""
+        r = PF.conciliar(ws, oid, body)
+        ws.audit.log("operacion_conciliada", detail=oid, estado=r["estado"], codigo=r.get("motivo") or "")
+        return r
+
     @app.get("/api/perfiles-formulario-archivados")
     def perfiles_archivados() -> list[dict[str, Any]]:
         return PF.archivados(ws.settings)

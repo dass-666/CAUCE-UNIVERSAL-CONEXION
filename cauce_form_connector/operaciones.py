@@ -829,6 +829,20 @@ class RegistroOperaciones:
             self._guardar_sin_lanzar()
             return dict(o)
 
+    def confirmar_por_consulta(self, oid: str, folio: str) -> dict:
+        """E15: una operación ``incierta`` pasa a ``confirmada`` porque una CONSULTA AUTORIZADA DE SOLO LECTURA del sistema
+        de destino (su API oficial) encontró exactamente un registro que corresponde al expediente. Nunca reenvía."""
+        if not (folio and _FOLIO_RE.match(folio)):
+            raise ValueError("folio no válido")
+        with self._candado():
+            self._recargar()
+            o = next(x for x in self.ops if x["id"] == oid)
+            if o["estado"] != INCIERTA:
+                raise ValueError(f"solo una operación incierta se concilia ({o['estado']})")
+            o.update(estado=CONFIRMADA, folio=folio, motivo="verificado_por_consulta_lectura", actualizada=_ahora())
+            self._guardar_sin_lanzar()
+            return dict(o)
+
     def marca_vista_en(self, sid: str) -> None:
         """Network Engine mostró ``requires_human`` en la sesión ``sid``: las inciertas sin marca quedan ligadas a ella."""
         if not _SID_RE.match(sid or ""):
