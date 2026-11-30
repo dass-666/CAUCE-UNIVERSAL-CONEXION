@@ -212,7 +212,8 @@ CONTROLES_JS = r"""() => {
     if (/anadir|agregar|add|^\+$|nuevo|nueva/.test(n)) return 'anadir';
     if (/eliminar|borrar|quitar|remove|delete/.test(n)) return 'eliminar';
     if (e.tagName === 'INPUT' && e.type === 'reset' || /limpiar|reset/.test(n)) return 'limpiar';
-    if (sub || /enviar|submit|guardar|registrar|confirmar|finalizar|terminar/.test(n)) return 'envio';
+    // E15: también en inglés (confirm, book, register, send, finish…)
+    if (sub || /enviar|submit|guardar|registrar|confirmar|finalizar|terminar|reservar|\bconfirm\b|\bbook( now| appointment)?\b|\bregister\b|\bsend\b|\bfinish\b|\bcomplete\b|\bsave\b/.test(n)) return 'envio';
     return 'otro';
   };
   const els = [...document.querySelectorAll('button, input[type=button], input[type=submit], input[type=reset], input[type=image], [role=button], a.btn, a.button')];

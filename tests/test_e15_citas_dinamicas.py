@@ -64,7 +64,8 @@ AVISOS = {
 
 
 class Sitio:
-    def __init__(self, aviso="informativa", horas=("09:00", "09:30")):
+    def __init__(self, aviso="informativa", horas=("09:00", "09:30"), boton="Confirmar"):
+        self.boton = boton
         self.contador = {"horas": 0, "registrar": 0, "otra": 0}
         self.horas = list(horas)
         yo = self
@@ -79,7 +80,7 @@ class Sitio:
                 self.wfile.write(b)
 
             def do_GET(self):  # noqa: N802
-                b = PAGINA.replace("__AVISO__", AVISOS[yo.aviso]).encode("utf-8")
+                b = PAGINA.replace("__AVISO__", AVISOS[yo.aviso]).replace(">Confirmar<", f">{yo.boton}<").encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(b)))
@@ -298,3 +299,17 @@ def test_captcha_solo_por_texto_visible():
     """Las traducciones incrustadas en un script («verify you are human») no son un CAPTCHA; el texto visible sí."""
     assert not analyze_html('<form><input name="a"></form><script>var t = {"x": "verify you are human"};</script>').safety.blocked
     assert analyze_html('<form><input name="a"></form><p>Verify you are human</p>').safety.blocked
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize("boton", ["Confirm", "Book appointment"])
+def test_boton_de_envio_en_ingles(puesto, boton):
+    ws, base = puesto
+    s = Sitio(boton=boton)
+    try:
+        _aprobar(base, _perfil(s.url, ["/consulta/horas"]))
+        d = _preparar(base)
+        assert d["etapas"]["veredicto"]["motivo"] == "LISTO_PARA_ENVIAR", d["etapas"]["veredicto"]
+        assert s.contador["registrar"] == 0
+    finally:
+        s.cerrar()
