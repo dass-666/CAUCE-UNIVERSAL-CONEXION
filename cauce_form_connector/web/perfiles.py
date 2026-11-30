@@ -52,6 +52,7 @@ class PrepararIn(BaseModel):
     delay_ms: Optional[int] = None
     por_etapas: bool = False               # E14: recorrer el formulario etapa a etapa («Siguiente» no es un envío)
     solo_verificar: bool = False           # E15: rellenar y verificar SIN dejar nada armado para enviar (Ventanilla)
+    referencia: Optional[str] = None       # E15: nº de expediente para enlazar la operación (no se escribe en la página)
 
 
 def carpeta(settings: Any) -> Path:
@@ -475,6 +476,9 @@ def preparar(ws: Any, body: PrepararIn, rellenar) -> dict:
     # referencia estable: el valor que va a un campo de expediente del formulario (o un nombre lógico de ese tipo)
     ref = next((str(v) for l, v in valores.items() if es_campo_referencia(cfg["campos_formulario"][l]) or
                 es_campo_referencia(l)), None)
+    # E15: si la página no tiene campo de expediente, Monitor da la referencia aparte (solo enlaza la operación)
+    if ref is None and body.referencia and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.\-]{0,39}", body.referencia):
+        ref = body.referencia
     ws.expediente_actual = {"perfil": cfg["perfil"], "referencia": ref, "faltan": faltan}
     if body.solo_verificar:
         # E15 · Ventanilla: Forms comprueba con la página real que los datos del expediente encajan en sus campos; el

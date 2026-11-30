@@ -461,3 +461,17 @@ def test_conciliar_con_discrepancia_sigue_incierta(puesto, sitio):
     assert r["cambio"] is False and r["motivo"] == "discrepancia" and r["discrepancias"] == ["servicio"], r
     op = next(o for o in httpx.get(base + "/api/operaciones").json()["operaciones"] if o["perfil"] == "citas_ficticias")
     assert op["estado"] == "incierta" and op["conciliacion"]["discrepancias"] == ["servicio"]
+
+@pytest.mark.browser
+def test_referencia_de_monitor_enlaza_sin_escribirse(puesto, sitio):
+    """La referencia que manda Monitor identifica la operación (conciliación desde Monitor) y no se escribe en la página."""
+    ws, base = puesto
+    _aprobar(base, _perfil(sitio.url, ["/consulta/horas"]))
+    httpx.post(base + "/api/modalidad", json={"modalidad": "supervisada"}, timeout=T)
+    r = httpx.post(base + "/api/expediente/preparar", json={"perfil": "citas_ficticias", "expediente": EXP, "referencia": "EXP-30119901",
+                                                           "por_etapas": True, "delay_ms": 0}, timeout=T)
+    assert r.json()["envio_permitido"] is True, r.text
+    assert httpx.post(base + "/api/submit", json={"phrase": "ENVIAR"}, timeout=T).status_code == 200
+    ops = httpx.get(base + "/api/operaciones?referencia=EXP-30119901").json()["operaciones"]
+    assert len(ops) == 1 and ops[0]["referencia"] == "EXP-30119901"
+    assert "EXP-30119901" not in ws.worker.run(lambda: ws.session.page.content())
