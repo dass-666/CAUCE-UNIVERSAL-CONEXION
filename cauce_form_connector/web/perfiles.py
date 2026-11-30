@@ -321,6 +321,24 @@ def preparar(ws: Any, body: PrepararIn, rellenar) -> dict:
         if ruta in (P.MANUAL, P.VACIO) and l in cfg["campos_formulario"]:
             mapping.setdefault(cfg["campos_formulario"][l], None)
     rep = rellenar(mapping, 0, body.delay_ms, False, por_etapas=body.por_etapas)
+    # E15: un formulario de varias etapas preparado como de una sola queda «verificado» en su primera etapa, pero sin botón
+    # de envío a la vista Forms no lo enviará. Se dice ya, como una diferencia, en lugar de descubrirlo al confirmar.
+    def _boton_visible() -> bool:
+        loc = s.page.locator("button[type=submit], input[type=submit], form button:not([type])")
+        return loc.count() > 0 and loc.first.is_visible()
+    if rep.get("ok") and not body.por_etapas:
+        try:
+            with ws.lock:
+                visible = ws.worker.run(_boton_visible)
+        except Exception:  # noqa: BLE001 - si no se puede comprobar, decide el envío (que lo vuelve a comprobar)
+            visible = True
+        if not visible:
+            s.relleno_ok = False
+            rep = dict(rep, ok=False)
+            aviso = "Botón de envío no visible: ¿formulario de varias etapas? Prepárelo marcando «Varias etapas»."
+            ws.ultimo_relleno = dict(ws.ultimo_relleno or {}, ok=False,
+                                     campos_con_diferencias=list((ws.ultimo_relleno or {}).get("campos_con_diferencias") or []) + [aviso])
+            avisos = list(avisos) + [aviso]
     if faltan:
         # Datos que el expediente no trae: la persona los completa. Sin ellos no hay envío por Forms.
         s.relleno_ok = False
