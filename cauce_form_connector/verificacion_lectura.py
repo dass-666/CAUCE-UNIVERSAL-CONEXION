@@ -13,22 +13,35 @@ Reglas:
 - Se busca por el dato del expediente que el perfil declara (p. ej. el correo) y se exige que coincida exactamente.
 
 Perfil:
-    "verificacion": {"url": "/index.php/api/v1/appointments", "parametro": "q", "con": "customer",
+    "verificacion": {"url": "/index.php/api/v1/appointments", "parametro": "q", "con": "customer,provider",
                      "dato": "correo", "campo_dato": "customer.email", "campo_id": "id", "campo_alta": "book",
-                     "prefijo_folio": "EA"}
+                     "prefijo_folio": "EA",
+                     "comparar": {"nombres": "customer.first_name", "apellidos": "customer.last_name",
+                                  "telefono": "customer.phone_number",
+                                  "servicio": {"campo": "serviceId", "pagina": "#select-service"},
+                                  "cita": {"campo": "start", "zona_campo": "provider.timezone",
+                                           "pagina_fecha": ".flatpickr-day.selected@aria-label",
+                                           "pagina_hora": ".selected-hour", "pagina_zona": "#select-timezone"}}}
+
+Con `comparar`, además del correo se comprueban identidad, teléfono, servicio, fecha y hora cuando hay dato en ambos lados
+(lo pedido se lee de la página justo antes de ENVIAR). Cualquier DISCREPANCIA deja la operación «incierta».
 """
 from __future__ import annotations
 
 import json
 import re
+import unicodedata
 import urllib.error
 import urllib.request
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import urlencode, urljoin, urlsplit
 
-CLAVES = {"url", "parametro", "con", "dato", "campo_dato", "campo_id", "campo_alta", "prefijo_folio"}
+CLAVES = {"url", "parametro", "con", "dato", "campo_dato", "campo_id", "campo_alta", "prefijo_folio", "comparar"}
+_COMPARAR = {"nombres", "apellidos", "telefono", "servicio", "cita"}
+_CITA = {"campo", "zona_campo", "pagina_fecha", "pagina_hora", "pagina_zona"}
 _RUTA = re.compile(r"^/[A-Za-z0-9_./-]{1,200}$")
 _NOMBRE = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
 
@@ -45,6 +58,16 @@ def validar(v: Any) -> Optional[dict]:
                                    "campo_alta, prefijo_folio)")
     if not _RUTA.match(str(v["url"])):
         raise VerificacionInvalida("verificacion.url: una ruta del MISMO sitio (/…), sin dominio ni consulta")
+    comp = v.get("comparar")
+    if comp is not None:
+        if not isinstance(comp, dict) or set(comp) - _COMPARAR:
+            raise VerificacionInvalida("verificacion.comparar: claves nombres, apellidos, telefono, servicio, cita")
+        ok = all(isinstance(comp.get(k, ""), str) and len(comp.get(k, "")) <= 200 for k in ("nombres", "apellidos", "telefono"))
+        sv, ct = comp.get("servicio"), comp.get("cita")
+        ok = ok and (sv is None or (isinstance(sv, dict) and set(sv) <= {"campo", "pagina"} and all(isinstance(x, str) and 0 < len(x) <= 200 for x in sv.values()) and "campo" in sv and "pagina" in sv))
+        ok = ok and (ct is None or (isinstance(ct, dict) and set(ct) <= _CITA and "campo" in ct and "pagina_fecha" in ct and "pagina_hora" in ct and all(isinstance(x, str) and 0 < len(x) <= 200 for x in ct.values())))
+        if not ok:
+            raise VerificacionInvalida("verificacion.comparar: definición no válida (textos de hasta 200 caracteres; servicio {campo, pagina}; cita {campo, pagina_fecha, pagina_hora, zona_campo?, pagina_zona?})")
     pref = str(v.get("prefijo_folio") or "VER")
     if not re.fullmatch(r"[A-Z0-9]{2,8}", pref):
         raise VerificacionInvalida("verificacion.prefijo_folio: 2 a 8 mayúsculas o dígitos")
@@ -114,7 +137,142 @@ def _instante(v: Any) -> Optional[datetime]:
     return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
 
 
-def buscar(url_formulario: str, verif: dict, valor: str, token: str, desde: Optional[str] = None) -> dict:
+# ------------------------------------------------------------------------------- qué se pidió al enviar (sin datos personales)
+# Se lee de la página JUSTO ANTES del clic de ENVIAR: el servicio elegido, el día, la hora y la zona en la que la página la
+# escribe. Se guarda en la operación para compararlo después con el registro del sistema de destino.
+_LEER_JS = """(specs) => { const out = {}; for (const [k, s] of Object.entries(specs)) {
+  const i = s.lastIndexOf("@"); const sel = i > 0 ? s.slice(0, i) : s, attr = i > 0 ? s.slice(i + 1) : null;
+  let e = null; try { e = document.querySelector(sel); } catch (_) {}
+  if (!e) continue;
+  const v = attr ? e.getAttribute(attr) : (e.matches("input,select,textarea") ? e.value : e.textContent);
+  if (v) out[k] = String(v).trim().slice(0, 80); } return out; }"""
+_MES = {n: i for i, grupo in enumerate((("enero", "january"), ("febrero", "february"), ("marzo", "march"), ("abril", "april"),
+        ("mayo", "may"), ("junio", "june"), ("julio", "july"), ("agosto", "august"), ("septiembre", "september"),
+        ("octubre", "october"), ("noviembre", "november"), ("diciembre", "december")), 1) for n in grupo}
+
+
+def _plano(t: Any) -> str:
+    return " ".join("".join(c for c in unicodedata.normalize("NFKD", str(t or "")) if not unicodedata.combining(c)).casefold().split())
+
+
+def fecha_iso(texto: Any) -> Optional[str]:
+    t = _plano(texto).replace(",", " ")
+    m = re.search(r"(\d{4})-(\d{2})-(\d{2})", t)
+    if m:
+        y, mo, d = (int(x) for x in m.groups())
+    else:
+        pal = [w for w in re.sub(r"\bde(l)?\b", " ", t).split()]
+        mo = next((_MES[w] for w in pal if w in _MES), None)
+        nums = [int(re.sub(r"(st|nd|rd|th)$", "", w)) for w in pal if re.fullmatch(r"\d{1,4}(st|nd|rd|th)?", w)]
+        y = next((n for n in nums if n > 1900), None)
+        d = next((n for n in nums if 1 <= n <= 31), None)
+        if not (mo and y and d):
+            return None
+    try:
+        return date(y, mo, d).isoformat()
+    except ValueError:
+        return None
+
+
+def hora_24(texto: Any) -> Optional[str]:
+    m = re.search(r"(\d{1,2})[:.](\d{2})\s*(a\.?\s?m\.?|p\.?\s?m\.?)?", str(texto or "").lower())
+    if not m:
+        return None
+    h, mi, ap = int(m.group(1)), int(m.group(2)), re.sub(r"[^ap]", "", (m.group(3) or "").replace("m", ""))
+    if ap and not 1 <= h <= 12:
+        return None
+    if ap == "p" and h < 12:
+        h += 12
+    elif ap == "a" and h == 12:
+        h = 0
+    return f"{h:02d}:{mi:02d}" if h <= 23 and mi <= 59 else None
+
+
+def leer_cita(pagina: Any, comparar: Optional[dict]) -> Optional[dict]:
+    """{servicio?, fecha?, hora?, zona?} leídos de la página (solo lectura). None si el perfil no declara nada."""
+    comp = comparar or {}
+    specs = {}
+    if comp.get("servicio"):
+        specs["servicio"] = comp["servicio"]["pagina"]
+    ct = comp.get("cita") or {}
+    for k, c in (("fecha", "pagina_fecha"), ("hora", "pagina_hora"), ("zona", "pagina_zona")):
+        if ct.get(c):
+            specs[k] = ct[c]
+    if not specs:
+        return None
+    try:
+        v = pagina.evaluate(_LEER_JS, specs) or {}
+    except Exception:  # noqa: BLE001  sin lectura: la dimensión queda «no disponible»
+        return None
+    out = {}
+    if v.get("servicio"):
+        out["servicio"] = v["servicio"][:40]
+    if fecha_iso(v.get("fecha")):
+        out["fecha"] = fecha_iso(v["fecha"])
+    if hora_24(v.get("hora")):
+        out["hora"] = hora_24(v["hora"])
+    if re.fullmatch(r"[A-Za-z]+(/[A-Za-z0-9_+-]+){1,2}|UTC", str(v.get("zona") or "")):
+        out["zona"] = v["zona"]
+    return out or None
+
+
+# ------------------------------------------------------------------------------- comparación
+def _cifras(t: Any) -> str:
+    return re.sub(r"\D", "", str(t or ""))[-10:]
+
+
+def _convertir(fecha: str, hora: str, desde: str, hacia: str) -> Optional[str]:
+    try:
+        d = datetime.fromisoformat(f"{fecha}T{hora}").replace(tzinfo=ZoneInfo(desde))
+        return d.astimezone(ZoneInfo(hacia)).strftime("%Y-%m-%d %H:%M")
+    except (ValueError, ZoneInfoNotFoundError):
+        return None
+
+
+def comparar_registro(reg: Any, comparar: Optional[dict], esperado: dict, cita: Optional[dict]) -> dict:
+    """{comprobado: [...], discrepancias: [...], no_disponible: [...]}: solo nombres de dimensiones, nunca valores. Una
+    dimensión se comprueba cuando HAY dato en los dos lados; si no, se anota «no disponible» (no confirma ni contradice)."""
+    comp = comparar or {}
+    ok, mal, nd = [], [], []
+
+    def juzgar(nombre: str, a: Any, b: Any) -> None:
+        if not a or not b:
+            nd.append(nombre)
+        elif a == b:
+            ok.append(nombre)
+        else:
+            mal.append(nombre)
+
+    if comp.get("nombres") or comp.get("apellidos"):
+        # identidad: nombre completo escrito frente al del registro (la partición nombre/apellidos del sistema puede diferir)
+        mio = _plano(" ".join(x for x in (esperado.get("nombres"), esperado.get("apellidos")) if x) or esperado.get("nombre"))
+        suyo = _plano(" ".join(str(_campo(reg, comp[k]) or "") for k in ("nombres", "apellidos") if comp.get(k)))
+        juzgar("identidad", mio, suyo)
+    if comp.get("telefono"):
+        juzgar("telefono", _cifras(esperado.get("telefono")), _cifras(_campo(reg, comp["telefono"])))
+    if comp.get("servicio"):
+        v = _campo(reg, comp["servicio"]["campo"])
+        juzgar("servicio", (cita or {}).get("servicio"), None if v is None else str(v))
+    ct = comp.get("cita")
+    if ct:
+        inicio = str(_campo(reg, ct["campo"]) or "").replace("T", " ")[:16]
+        c = cita or {}
+        zr = _campo(reg, ct["zona_campo"]) if ct.get("zona_campo") else None
+        zp = c.get("zona")
+        pedido = None
+        if c.get("fecha") and c.get("hora"):
+            if not ct.get("zona_campo") and not ct.get("pagina_zona"):
+                pedido = f"{c['fecha']} {c['hora']}"
+            elif zr and zp:
+                pedido = _convertir(c["fecha"], c["hora"], zp, str(zr))
+        valido = bool(re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}", inicio))
+        juzgar("fecha", pedido[:10] if pedido else None, inicio[:10] if valido else None)
+        juzgar("hora", pedido[11:] if pedido else None, inicio[11:] if valido else None)
+    return {"comprobado": ok, "discrepancias": mal, "no_disponible": nd}
+
+
+def buscar(url_formulario: str, verif: dict, valor: str, token: str, desde: Optional[str] = None,
+           esperado: Optional[dict] = None, cita: Optional[dict] = None) -> dict:
     """{'resultado': 'una'|'ninguna'|'varias'|'error', 'folio'?, 'coincidencias': n, 'error'?}. Solo GET, mismo sitio."""
     base = urlsplit(url_formulario)
     url = urljoin(f"{base.scheme}://{base.netloc}/", verif["url"].lstrip("/"))
@@ -143,5 +301,8 @@ def buscar(url_formulario: str, verif: dict, valor: str, token: str, desde: Opti
         ident = re.sub(r"[^A-Za-z0-9]", "", str(_campo(cand[0], verif.get("campo_id") or "id") or ""))[:20].upper()
         if not ident:
             return {"resultado": "error", "error": "sin_identificador", "coincidencias": 1}
-        return {"resultado": "una", "folio": f"{verif.get('prefijo_folio') or 'VER'}-{ident}"[:32], "coincidencias": 1}
+        comp = comparar_registro(cand[0], verif.get("comparar"), esperado or {}, cita)
+        if comp["discrepancias"]:
+            return {"resultado": "discrepancia", "coincidencias": 1, **comp}
+        return {"resultado": "una", "folio": f"{verif.get('prefijo_folio') or 'VER'}-{ident}"[:32], "coincidencias": 1, **comp}
     return {"resultado": "ninguna" if not cand else "varias", "coincidencias": len(cand)}

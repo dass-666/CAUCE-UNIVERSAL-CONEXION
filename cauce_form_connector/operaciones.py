@@ -66,7 +66,7 @@ MAX_CERRADAS = 500                                    # las abiertas nunca se de
 
 CAMPOS = {"id", "creada", "actualizada", "estado", "motivo", "huella", "origen", "token_portal", "folio",
           "sesion_ne", "marca_ne", "revision", "aviso_en_curso", "envio_observado", "api_acuse",
-          "posts_vistos", "ref_solicitud", "revision_red", "destino", "referencia", "perfil"}
+          "posts_vistos", "ref_solicitud", "revision_red", "destino", "referencia", "perfil", "cita", "conciliacion"}
 RESULTADOS_ACLARACION = ("mismo", "distinto")        # aclaración de identidad ambigua: lo decide un operador
 MAX_ACLARACIONES = 200
 RESULTADOS_REVISION = ("recibido", "no_recibido", "sin_determinar")
@@ -207,6 +207,15 @@ def proteger_carpeta(carpeta: Path) -> str:
         return "heredada"
 
 
+def cita_limpia(c: Any) -> Optional[dict]:
+    """E15: lo pedido al enviar (servicio, fecha, hora, zona; sin datos personales). Solo formas válidas."""
+    if not isinstance(c, dict):
+        return None
+    reglas = {"servicio": r"[^\r\n]{1,40}", "fecha": r"\d{4}-\d{2}-\d{2}", "hora": r"\d{2}:\d{2}", "zona": r"[A-Za-z0-9_+/-]{1,60}"}
+    out = {k: v for k, v in c.items() if k in reglas and isinstance(v, str) and re.fullmatch(reglas[k], v)}
+    return out or None
+
+
 def _limpia(o: Any) -> Optional[dict]:
     """Valida una operación leída del disco. Lo que no encaje se descarta (y el archivo cuenta como dañado)."""
     if not isinstance(o, dict) or not _ID_RE.match(str(o.get("id", ""))) or o.get("estado") not in ESTADOS:
@@ -214,6 +223,8 @@ def _limpia(o: Any) -> Optional[dict]:
     if set(o) - CAMPOS:
         return None
     if o.get("destino") is not None and not (isinstance(o["destino"], str) and _DESTINO_RE.match(o["destino"])):
+        return None
+    if o.get("cita") is not None and cita_limpia(o["cita"]) != o["cita"]:
         return None
     return dict(o)
 
@@ -728,7 +739,7 @@ class RegistroOperaciones:
     def iniciar(self, huella: str, origen: str, token_portal: Optional[str], sesion_ne: Optional[str],
                 api_acuse: Optional[str] = None, destino: Optional[str] = None,
                 destino_v1: Optional[str] = None, referencia: Optional[str] = None,
-                perfil: Optional[str] = None) -> dict:
+                perfil: Optional[str] = None, cita: Optional[dict] = None) -> dict:
         """Crea la operación ``en_curso`` y la guarda en disco. Lanza OSError si no puede (entonces NO se envía)."""
         if not self._clave_persistida:
             raise OSError("huella.key no se pudo guardar: la protección contra duplicados no sobreviviría a un reinicio")
@@ -755,6 +766,8 @@ class RegistroOperaciones:
                  # local (el número de expediente identifica a una persona: no va en claro al disco), y el perfil.
                  "referencia": self.marca_referencia(referencia),
                  "perfil": perfil if perfil and _PERFIL_RE.fullmatch(perfil) else None}
+            if cita_limpia(cita):
+                o["cita"] = cita_limpia(cita)
             self.ops.append(o)
             try:
                 self._guardar()
@@ -828,6 +841,15 @@ class RegistroOperaciones:
             o.update(estado=CONFIRMADA, folio=folio, motivo="acuse_verificado_despues", actualizada=_ahora())
             self._guardar_sin_lanzar()
             return dict(o)
+
+    def anotar_conciliacion(self, oid: str, resultado: dict) -> None:
+        """E15: último resultado de la consulta de lectura (nombres de dimensiones, sin valores). No cambia el estado."""
+        with self._candado():
+            self._recargar()
+            o = next((x for x in self.ops if x["id"] == oid), None)
+            if o is not None:
+                o["conciliacion"] = {"cuando": _ahora(), **{k: resultado[k] for k in ("motivo", "comprobado", "discrepancias", "no_disponible") if k in resultado}}
+                self._guardar_sin_lanzar()
 
     def confirmar_por_consulta(self, oid: str, folio: str) -> dict:
         """E15: una operación ``incierta`` pasa a ``confirmada`` porque una CONSULTA AUTORIZADA DE SOLO LECTURA del sistema

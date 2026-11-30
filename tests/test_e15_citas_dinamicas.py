@@ -26,7 +26,8 @@ PAGINA = """<!doctype html><html><head><meta charset="utf-8"><title>Citas fictic
 .caja{background:#fff;margin:80px auto;width:420px;padding:20px}</style></head><body>
 __AVISO__
 <div id="paso1" class="paso"><h2>Fecha y hora</h2>
-  <div id="dias"><span class="dia" aria-label="1 de diciembre de 2026">1</span><span class="dia off" aria-label="2 de diciembre de 2026">2</span></div>
+  <select id="servicio" style="display:none"><option value="7" selected>Alta</option></select><select id="zona" style="display:none"><option value="Europe/Madrid" selected>Madrid</option></select>
+  <div id="dias"><span class="dia sel" aria-label="1 de diciembre de 2026">1</span><span class="dia off" aria-label="2 de diciembre de 2026">2</span></div>
   <div id="horas"></div><button type="button" id="sig1">Siguiente</button></div>
 <div id="paso2" class="paso" style="display:none"><h2>Sus datos</h2>
   <label for="nom">Nombre *</label><input id="nom" class="form-control required">
@@ -43,7 +44,7 @@ const $ = (i) => document.getElementById(i);
 const aviso = $("aviso"); if (aviso) $("cerrar").onclick = () => { aviso.classList.remove("show"); aviso.style.display = "none"; };
 fetch("/consulta/horas", {method: "POST", headers: {"Content-Type": "application/json"}, body: "{}"})
   .then((r) => r.json()).then((h) => { h.forEach((x) => { const b = document.createElement("button"); b.type = "button";
-    b.textContent = x; b.onclick = () => { hora = x; }; $("horas").appendChild(b); }); hora = h[0]; }).catch(() => {});
+    b.textContent = x; if (x === h[0]) b.className = "hora-elegida"; b.onclick = () => { hora = x; }; $("horas").appendChild(b); }); hora = h[0]; }).catch(() => {});
 $("sig1").onclick = () => { if (!hora) return; $("paso1").style.display = "none"; setTimeout(() => { $("paso2").style.display = "block"; }, 400); };
 $("sig2").onclick = () => {
   let mal = false;
@@ -67,6 +68,7 @@ class Sitio:
     def __init__(self, aviso="informativa", horas=("09:00", "09:30"), boton="Confirmar"):
         self.boton = boton
         self.citas, self.consultas_api, self.registrar_crea = [], [], True
+        self.registro = None
         self.contador = {"horas": 0, "registrar": 0, "otra": 0}
         self.horas = list(horas)
         yo = self
@@ -107,7 +109,7 @@ class Sitio:
                     return self._json({"ok": True})
                 yo.contador["registrar"] += 1
                 if yo.registrar_crea:
-                    yo.citas.append({"id": 41 + len(yo.citas), "book": "2099-01-01 10:00:00",
+                    yo.citas.append(dict(yo.registro) if yo.registro else {"id": 41 + len(yo.citas), "book": "2099-01-01 10:00:00",
                                      "customer": {"email": "ana@example.test"}})
                 return self._json({"ok": True})
 
@@ -400,3 +402,62 @@ def test_sin_constancia_sigue_incierta(puesto, sitio):
     httpx.post(base + "/api/perfiles-formulario/citas_ficticias/credencial-verificacion", json={"token": "token-lectura"}, timeout=T)
     r = httpx.post(base + f"/api/operaciones/{op['id']}/conciliar", json={"perfil": "citas_ficticias", "expediente": EXP}, timeout=T)
     assert r.json()["cambio"] is False and r.json()["motivo"] == "sin_constancia" and r.json()["estado"] == "incierta"
+
+# ------------------------------------------------------------------------------------- E15 · comparación reforzada
+_REG = {"id": 41, "book": "2099-01-01 10:00:00", "serviceId": 7, "start": "2026-12-01 10:00:00",
+        "customer": {"email": "ana@example.test", "first_name": "Ana", "last_name": "García", "phone_number": "+52 55 0000 0001"},
+        "provider": {"timezone": "Europe/Madrid"}}
+_COMPARAR = {"nombres": "customer.first_name", "apellidos": "customer.last_name", "telefono": "customer.phone_number",
+             "servicio": {"campo": "serviceId", "pagina": "#servicio"},
+             "cita": {"campo": "start", "zona_campo": "provider.timezone", "pagina_fecha": ".dia.sel@aria-label",
+                      "pagina_hora": ".hora-elegida", "pagina_zona": "#zona"}}
+_ESP = {"nombres": "Ana", "apellidos": "Garcia", "telefono": "5500000001"}
+
+
+def test_comparar_identidad_servicio_fecha_y_hora():
+    from cauce_form_connector import verificacion_lectura as VL
+    assert VL.fecha_iso("December 1, 2026") == VL.fecha_iso("1 de diciembre de 2026") == "2026-12-01"
+    assert VL.hora_24("2:00 pm") == "14:00" and VL.hora_24("12:15 a.m.") == "00:15" and VL.hora_24("x") is None
+    cita = {"servicio": "7", "fecha": "2026-12-01", "hora": "10:00", "zona": "Europe/Madrid"}
+    r = VL.comparar_registro(_REG, _COMPARAR, _ESP, cita)
+    assert r["discrepancias"] == [] and set(r["comprobado"]) == {"identidad", "telefono", "servicio", "fecha", "hora"}
+    # la página en otra zona: 03:00 en Ciudad de México = 10:00 en Madrid
+    r = VL.comparar_registro(_REG, _COMPARAR, _ESP, dict(cita, hora="03:00", zona="America/Mexico_City"))
+    assert r["discrepancias"] == []
+    for cambio, falla in ((dict(cita, servicio="9"), ["servicio"]), (dict(cita, hora="10:30"), ["hora"]),
+                          (dict(cita, fecha="2026-12-02"), ["fecha"])):
+        assert VL.comparar_registro(_REG, _COMPARAR, _ESP, cambio)["discrepancias"] == falla
+    assert VL.comparar_registro(_REG, _COMPARAR, dict(_ESP, apellidos="Otra"), cita)["discrepancias"] == ["identidad"]
+    assert VL.comparar_registro(_REG, _COMPARAR, dict(_ESP, telefono="5599999999"), cita)["discrepancias"] == ["telefono"]
+    # sin dato en un lado: «no disponible», ni confirma ni contradice
+    r = VL.comparar_registro({**_REG, "customer": {"email": "ana@example.test"}}, _COMPARAR, _ESP, None)
+    assert r["discrepancias"] == [] and set(r["no_disponible"]) == {"identidad", "telefono", "servicio", "fecha", "hora"}
+
+
+def _conciliar_con(puesto, sitio, cambios):
+    ws, base = puesto
+    p = _perfil_verificable(sitio.url)
+    p["verificacion"]["comparar"] = _COMPARAR
+    _aprobar(base, p)
+    sitio.registro = {**_REG, **cambios}
+    op = _enviar_supervisado(base)
+    assert op["cita"] == {"servicio": "7", "fecha": "2026-12-01", "hora": "09:00", "zona": "Europe/Madrid"}, op
+    httpx.post(base + "/api/perfiles-formulario/citas_ficticias/credencial-verificacion", json={"token": "token-lectura"}, timeout=T)
+    r = httpx.post(base + f"/api/operaciones/{op['id']}/conciliar", json={"perfil": "citas_ficticias", "expediente": EXP},
+                   timeout=T)
+    assert r.status_code == 200, r.text
+    return r.json(), base
+
+
+@pytest.mark.browser
+def test_conciliar_confirma_solo_si_todo_coincide(puesto, sitio):
+    r, _ = _conciliar_con(puesto, sitio, {"start": "2026-12-01 09:00:00"})
+    assert r["cambio"] is True and set(r["comprobado"]) >= {"identidad", "servicio", "fecha", "hora"}, r
+
+
+@pytest.mark.browser
+def test_conciliar_con_discrepancia_sigue_incierta(puesto, sitio):
+    r, base = _conciliar_con(puesto, sitio, {"start": "2026-12-01 09:00:00", "serviceId": 9})
+    assert r["cambio"] is False and r["motivo"] == "discrepancia" and r["discrepancias"] == ["servicio"], r
+    op = next(o for o in httpx.get(base + "/api/operaciones").json()["operaciones"] if o["perfil"] == "citas_ficticias")
+    assert op["estado"] == "incierta" and op["conciliacion"]["discrepancias"] == ["servicio"]

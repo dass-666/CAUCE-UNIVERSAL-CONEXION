@@ -120,6 +120,7 @@ class Workspace:
         self.auto = MOD.EstadoAutomatica()
         self.expediente_actual: Optional[dict] = None  # expediente preparado con un perfil aprobado (sin valores)
         self.lectura_publica = False                     # E15: lo cargado se analizó como página pública (no se rellena)
+        self.comparar_cita: Optional[dict] = None        # E15: qué leer de la página al enviar (perfil aprobado)
         # Bloque C: registro durable de operaciones confirmadas (antes del clic, en disco)
         self.registro = RegistroOperaciones(settings.data_dir, dueno=True)
         for ev in self.registro.eventos:
@@ -189,6 +190,7 @@ class Workspace:
         self.fila_rellenada = None
         self.destino_rellenado = self.destino_v1_rellenado = None
         self.expediente_actual = None
+        self.comparar_cita = None
         self.ultimo_relleno = None
         self.ultimas_etapas = None
         self.analysis = None
@@ -294,7 +296,11 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         return e
 
     @app.get("/api/operaciones")
-    def operaciones(limit: int = 20, referencia: Optional[str] = None) -> dict[str, Any]:
+    def operaciones(limit: int = 20, referencia: Optional[str] = None, verificadas: bool = False) -> dict[str, Any]:
+        if verificadas:     # E15: citas confirmadas por CONSULTA DE SOLO LECTURA (para Jornada de Monitor; sin datos personales)
+            ops = [_publica(o) for o in ws.registro.lista(10_000)
+                   if o.get("estado") == "confirmada" and o.get("motivo") == "verificado_por_consulta_lectura"]
+            return {"operaciones": ops[:200], "revision_general": ws.registro.general, "aclaraciones": []}
         if referencia:      # conciliación desde Monitor: todas las operaciones de ESE expediente
             marca = ws.registro.marca_referencia(referencia)
             ops = [dict(_publica(o), referencia=referencia) for o in ws.registro.lista(10_000)
@@ -543,7 +549,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
             return ws.worker.run(enviar_protegido, ws.session, phrase, ws.registro, huella, ws.audit, ws.diag,
                                  destino=ws.destino_rellenado, destino_v1=ws.destino_v1_rellenado,
                                  referencia=prep.get("referencia") or MOD._referencia(ws.rows[ws.fila_rellenada]),
-                                 perfil=prep.get("perfil"))
+                                 perfil=prep.get("perfil"), comparar=ws.comparar_cita)
         except OperacionBloqueada as exc:
             raise HTTPException(409, str(exc))
         except PermissionError as exc:

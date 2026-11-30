@@ -439,6 +439,7 @@ def preparar(ws: Any, body: PrepararIn, rellenar) -> dict:
         raise HTTPException(409, json.dumps({"detalle": "La estructura del formulario cambió desde que se aprobó el perfil: "
                                              "analícelo de nuevo, revise y apruebe otra vez.",
                                              "cambios": est["cambios"]}, ensure_ascii=False))
+    ws.comparar_cita = (cfg.get("verificacion") or {}).get("comparar")     # E15: del perfil APROBADO
     ws.rows = [dict(valores)]
     mapping = {cfg["campos_formulario"][l]: l for l in valores}
     # E14: los campos que el perfil aprobado declara de captura manual o «vacío» están REVISADOS (sin dato de Monitor).
@@ -530,10 +531,20 @@ def conciliar(ws: Any, oid: str, body: ConciliarIn) -> dict:
     if not valor:
         raise HTTPException(409, f"El expediente no trae «{verif['dato']}» para buscar.")
     apr = _aprobacion(settings, cfg["perfil"]) or {}
-    r = VL.buscar(apr.get("url_completa") or cfg["url"], verif, str(valor), token, desde=o.get("creada"))
+    # E15: además del correo, identidad, teléfono, servicio, fecha y hora cuando hay dato en ambos lados
+    rutas = {l: r for l, r in cfg["campos_expediente"].items()}
+    esperado = {r: valores[l] for l, r in rutas.items() if l in valores}
+    esperado.setdefault("nombre", body.expediente.get("nombre"))
+    r = VL.buscar(apr.get("url_completa") or cfg["url"], verif, str(valor), token, desde=o.get("creada"),
+                  esperado=esperado, cita=o.get("cita"))
+    comp = {k: r.get(k) or [] for k in ("comprobado", "discrepancias", "no_disponible")}
     if r["resultado"] == "una":
+        ws.registro.anotar_conciliacion(oid, comp)
         op = ws.registro.confirmar_por_consulta(oid, r["folio"])
         return {"operacion": op["id"], "estado": op["estado"], "folio": op["folio"], "cambio": True,
-                "coincidencias": 1}
+                "coincidencias": 1, **comp}
+    motivo = {"ninguna": "sin_constancia", "varias": "varias_coincidencias", "discrepancia": "discrepancia"}.get(
+        r["resultado"], r.get("error"))
+    ws.registro.anotar_conciliacion(oid, {"motivo": motivo, **comp})
     return {"operacion": oid, "estado": o["estado"], "cambio": False, "coincidencias": r.get("coincidencias", 0),
-            "motivo": {"ninguna": "sin_constancia", "varias": "varias_coincidencias"}.get(r["resultado"], r.get("error"))}
+            "motivo": motivo, **comp}

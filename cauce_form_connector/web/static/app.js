@@ -721,7 +721,10 @@ $("#btn-conciliar").addEventListener("click", async () => {
   const res = [];
   for (const o of ops) {
     try { const r = await postJSON(`/api/operaciones/${o.id}/conciliar`, { perfil: perfilSel.archivo, expediente });
-      res.push(r.cambio ? `${o.id}: confirmada (${r.folio})` : `${o.id}: sigue incierta (${r.motivo})`); }
+      const extra = (r.comprobado || []).length ? ` · coincide: ${r.comprobado.join(", ")}` : "";
+      const mal = (r.discrepancias || []).length ? ` · NO coincide: ${r.discrepancias.join(", ")}` : "";
+      const nd = (r.no_disponible || []).length ? ` · sin dato: ${r.no_disponible.join(", ")}` : "";
+      res.push((r.cambio ? `${o.id}: confirmada (${r.folio})` : `${o.id}: sigue incierta (${r.motivo})`) + extra + mal + nd); }
     catch (e) { res.push(`${o.id}: ${e.message}`); }
   }
   msg(out, res.join(" · "), "info"); refrescarOperaciones();
