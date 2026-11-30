@@ -18,6 +18,19 @@ const SESION = (() => {
   return t || "";
 })();
 
+// E15: abierta sin testigo (marcador, dirección escrita a mano, otra pestaña) la página no puede hacer nada que cambie
+// estado y lo que muestra (p. ej. la modalidad) puede no ser el actual. Se dice claramente en lugar de fallar en cada botón.
+if (!SESION) {
+  document.addEventListener("DOMContentLoaded", () => {
+    const aviso = document.createElement("p");
+    aviso.id = "sin-sesion";
+    aviso.className = "msg error";
+    aviso.textContent = "Esta ventana no tiene la sesión del puesto: ábrala desde Monitor con «Abrir Forms» (o confirme los envíos " +
+      "desde la Cola de Monitor). Así no puede preparar, confirmar ni cambiar nada, y algunos datos pueden no estar al día.";
+    document.body.prepend(aviso);
+  });
+}
+
 async function api(path, opts = {}) {
   opts.headers = Object.assign({}, opts.headers || {}, { "X-Cauce-Sesion": SESION });
   const r = await fetch(path, opts);

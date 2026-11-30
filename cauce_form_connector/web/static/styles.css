@@ -63,3 +63,4 @@ pre { white-space: pre-wrap; font-size: .78rem; max-height: 300px; overflow: aut
 button:disabled { opacity: .55; cursor: not-allowed; }
 .cuadro { border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; margin: 8px 0; background: var(--chip); }
 .cuadro .ok { color: var(--ok); } .cuadro .error { color: var(--err); } .cuadro .aviso { color: var(--warn); }
+#sin-sesion { padding: 10px 14px; border: 1px solid var(--err); border-radius: 8px; margin: 12px auto; max-width: 960px; background: #fff5f5; }
