@@ -142,6 +142,14 @@ def _describe(el: Tag, ctx: _Ctx) -> dict[str, Any]:
     return d
 
 
+def _texto_visible(soup) -> str:
+    import copy
+    s = copy.copy(soup)
+    for t in s(["script", "style", "noscript", "template"]):
+        t.decompose()
+    return s.get_text(" ").lower()
+
+
 def analyze_html(html: str) -> AnalysisResult:
     soup = BeautifulSoup(html, "lxml")
     ctx = _Ctx(soup)
@@ -165,7 +173,8 @@ def analyze_html(html: str) -> AnalysisResult:
     raw["signals"] = {
         "captcha_iframe": bool(re.search(r"<iframe[^>]+(recaptcha|hcaptcha|turnstile|captcha)", low)),
         "captcha_widget": bool(soup.select(".g-recaptcha, .h-captcha, .cf-turnstile, [data-sitekey]")),
-        "captcha_text": bool(re.search(r"no soy un robot|i'm not a robot|verify you are human", low)),
+        # E15: el texto visible, sin scripts ni estilos (las traducciones incrustadas no son un CAPTCHA)
+        "captcha_text": bool(re.search(r"no soy un robot|i'm not a robot|verify you are human", _texto_visible(soup))),
         "meta_no_automation": bool(meta and re.search("none|deny|human", meta.get("content", ""), re.I)),
         "human_only_markers": len(soup.select("[data-human-only]")),
     }

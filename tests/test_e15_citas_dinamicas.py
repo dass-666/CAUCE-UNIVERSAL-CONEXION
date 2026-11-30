@@ -292,3 +292,9 @@ def test_archivar_conserva_historial_y_exige_nueva_aprobacion(puesto, sitio):
     r = httpx.post(base + "/api/perfiles-formulario/importar", json={"perfil": _perfil(sitio.url, ["/consulta/horas"])},
                    timeout=T)
     assert r.json()["estado"] != "aprobado"
+
+
+def test_captcha_solo_por_texto_visible():
+    """Las traducciones incrustadas en un script («verify you are human») no son un CAPTCHA; el texto visible sí."""
+    assert not analyze_html('<form><input name="a"></form><script>var t = {"x": "verify you are human"};</script>').safety.blocked
+    assert analyze_html('<form><input name="a"></form><p>Verify you are human</p>').safety.blocked

@@ -437,7 +437,8 @@
     captcha_iframe: Array.from(document.querySelectorAll("iframe")).some((fr) =>
       /recaptcha|hcaptcha|turnstile|challenges\.cloudflare|arkoselabs|funcaptcha|captcha/i.test(fr.src || "")),
     captcha_widget: !!document.querySelector(".g-recaptcha, .h-captcha, .cf-turnstile, [data-sitekey], #captcha, [name*=captcha i]"),
-    captcha_text: /no soy un robot|i'm not a robot|verify you are human|verifica que eres humano/.test(html),
+    // E15: solo el texto VISIBLE (no el de scripts o traducciones incrustadas, que aparecen aunque el CAPTCHA esté apagado)
+    captcha_text: /no soy un robot|i'm not a robot|verify you are human|verifica que eres humano/.test((document.body ? document.body.innerText : "").toLowerCase()),
     meta_no_automation: !!(meta && /none|deny|human/i.test(meta.getAttribute("content") || "")),
     human_only_markers: document.querySelectorAll("[data-human-only]").length,
   };
