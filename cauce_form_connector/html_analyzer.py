@@ -130,9 +130,15 @@ def _describe(el: Tag, ctx: _Ctx) -> dict[str, Any]:
         d["options"] = [{"value": o.get("value", _clean(o.get_text())), "label": _clean(o.get_text()),
                          "selected": o.has_attr("selected")} for o in el.find_all("option")]
     if typ == "radio":
+        # E15: la leyenda del <fieldset> solo es la pregunta del grupo si el fieldset contiene ÚNICAMENTE ese grupo de
+        # radios; si agrupa más controles («More Options»), no lo describe y el rótulo sale de las opciones.
         fs = el.find_parent("fieldset")
         lg = fs.find("legend") if fs else None
-        d["group_label"] = _clean(lg.get_text(" ")) if lg else ""
+        nombre = el.get("name")
+        exclusivo = bool(fs) and all(c.name == "input" and (c.get("type") or "").lower() == "radio" and c.get("name") == nombre
+                                     for c in fs.find_all(["input", "select", "textarea"])
+                                     if (c.get("type") or "").lower() != "hidden")
+        d["group_label"] = _clean(lg.get_text(" ")) if lg and exclusivo else ""
     return d
 
 

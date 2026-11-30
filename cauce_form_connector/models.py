@@ -86,6 +86,9 @@ class FormDescriptor:
     method: str = "get"
     fields: list[FieldDescriptor] = field(default_factory=list)
     submit_buttons: list[str] = field(default_factory=list)  # textos de botones de envío
+    visible: bool = True               # E15: False si el formulario está oculto (pestaña o panel sin abrir)
+    action_url: str = ""               # E15: destino de envío resuelto (absoluto) por el navegador
+    destino_restringido: str = ""      # E15: motivo si el destino no admite operar (no registrado / robots.txt)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -93,6 +96,7 @@ class FormDescriptor:
             "action": self.action, "method": self.method,
             "fields": [f.to_dict() for f in self.fields],
             "submit_buttons": list(self.submit_buttons),
+            "visible": self.visible, "action_url": self.action_url, "destino_restringido": self.destino_restringido,
         }
 
 

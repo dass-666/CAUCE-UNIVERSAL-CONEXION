@@ -227,6 +227,10 @@ def aprobar_perfil(cfg: dict, settings: Settings, *, aprobado_por: str, autoriza
             alterado = list(s.analisis_alterado)
     if analisis.safety.blocked:
         raise ConfigInvalida("La página exige intervención humana; no se aprueba un perfil sobre ella.")
+    from .lectura_publica import restriccion_de_perfil
+    restringido = restriccion_de_perfil(analisis, cfg["campos_formulario"].values(), policy.registrado)
+    if restringido:
+        raise ConfigInvalida(f"Destino de envío restringido ({restringido}): no se aprueba un perfil operativo con él.")
     if alterado:
         raise ConfigInvalida("La comprobación con clic cambió el valor de un control del formulario; no se aprueba el "
                              "perfil. Analice en modo pasivo y revise el diagnóstico.")

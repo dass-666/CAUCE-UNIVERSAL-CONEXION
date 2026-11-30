@@ -44,7 +44,7 @@ def test_dominio_fuera_de_la_lista_da_codigo_3_y_no_6(entorno, tmp_path, capsys)
     p.write_text(json.dumps(otro), encoding="utf-8")
     assert cli_main(["autorrellenar", "--formulario", str(p), "--expediente", EXP, "--authorized",
                      "--autorizacion", "aut_portal_2026", "--espera-s", "0"]) == 3
-    assert "lista de permitidos" in capsys.readouterr().err
+    assert "no está registrado" in capsys.readouterr().err
 
 
 def test_error_de_configuracion_muestra_el_motivo(tmp_path, capsys):

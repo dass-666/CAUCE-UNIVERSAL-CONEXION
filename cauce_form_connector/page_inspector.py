@@ -123,6 +123,22 @@ class BrowserWorker:
         self._hilo.join(timeout=30)
 
 
+class AccesoRestringido(RuntimeError):
+    """El sitio respondió con un control de acceso (401/403/407/429): se detiene sin reintentar."""
+
+
+ACCESO_RESTRINGIDO = {401: "pide iniciar sesión", 403: "acceso prohibido", 407: "el proxy pide autenticación",
+                      429: "demasiadas peticiones"}
+# Fallos de red transitorios de Chromium (no son decisiones de nadie): uno se reintenta una vez
+_TRANSITORIOS = ("ERR_NETWORK_CHANGED", "ERR_CONNECTION_RESET", "ERR_CONNECTION_CLOSED", "ERR_EMPTY_RESPONSE",
+                 "ERR_NETWORK_IO_SUSPENDED")
+REINTENTO_S = 1.5
+
+
+def es_fallo_transitorio(mensaje: str) -> bool:
+    return any(t in (mensaje or "") for t in _TRANSITORIOS)
+
+
 def _mismo_sitio(a: str, b: Optional[str]) -> bool:
     try:
         x, y = urlsplit(a), urlsplit(b or "")
@@ -361,13 +377,34 @@ class BrowserSession:
         self.settle()
         self._avisar_apertura()
 
-    def open_url(self, url: str, nav_guard: Optional[Callable[[str], bool]] = None) -> None:
+    def open_url(self, url: str, nav_guard: Optional[Callable[[str], bool]] = None, solo_lectura: bool = False) -> None:
         """Abre una URL. La autorización debe comprobarse ANTES con `UrlPolicy`;
-        `nav_guard` impide además que la página redirija a destinos no autorizados."""
+        `nav_guard` impide además que la página redirija a destinos no autorizados.
+
+        E15:
+        - `solo_lectura` (análisis de una página pública): ninguna petición que pueda modificar datos sale hacia el sitio.
+        - Un fallo de red TRANSITORIO al abrir (p. ej. ERR_NETWORK_CHANGED justo después de abrir el puesto) se reintenta
+          UNA vez. Nunca se reintenta lo que es una decisión (proxy o política que bloquea, dominio no autorizado).
+        - Si el sitio responde 401/403/407/429 (inicio de sesión, acceso prohibido, límite de peticiones) se detiene con
+          `AccesoRestringido`: no se reintenta ni se rodea."""
         self.start()
         self._nav_guard = nav_guard
-        self._new_context(nav_guard=nav_guard)
-        resp = self.page.goto(url, wait_until="domcontentloaded")
+        self.solo_lectura_red = bool(solo_lectura)
+        resp = None
+        for intento in (1, 2):
+            self._new_context(nav_guard=nav_guard)
+            try:
+                resp = self.page.goto(url, wait_until="domcontentloaded")
+                break
+            except Exception as exc:  # noqa: BLE001
+                if intento == 1 and es_fallo_transitorio(str(exc)):
+                    time.sleep(REINTENTO_S)
+                    continue
+                raise
+        if resp is not None and resp.status in ACCESO_RESTRINGIDO:
+            raise AccesoRestringido(
+                f"Detenido: el sitio respondió {resp.status} ({ACCESO_RESTRINGIDO[resp.status]}). Cauce no reintenta ni "
+                "rodea restricciones de acceso.")
         self.initial_html = None
         try:
             self.initial_html = resp.text() if resp is not None else None

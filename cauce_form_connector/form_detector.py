@@ -74,6 +74,12 @@ def _group_fields(raw_fields: list[dict[str, Any]], form_key: str) -> list[Field
             hints[len(out)] = raw["confirm_hint"]
         out.append(fd)
 
+    # E15: un grupo de radios sin pregunta propia se rotula con sus opciones (no con la leyenda de un bloque ajeno)
+    for g in radio_groups.values():
+        if not g.label.strip() or g.label == (g.options[0].label if g.options else None):
+            textos = [o.label or o.value for o in g.options]
+            g.label = "Elegir: " + " / ".join(textos) if textos else g.name
+
     _assign_keys(out, form_key)
     _detect_confirmations(out, hints)
     return out
@@ -147,8 +153,12 @@ def build_analysis(raw: dict[str, Any], source: str, source_label: str, engine: 
             key=fkey, selector=rf.get("selector", "form"), name=rf.get("name", ""),
             id=rf.get("id", ""), action=rf.get("action", ""), method=rf.get("method", "get"),
             submit_buttons=list(rf.get("submit_buttons", [])),
+            action_url=str(rf.get("action_url") or ""),
         )
         fd.fields = _group_fields(rf.get("fields", []), fkey)
+        # oculto: el propio <form> no se ve, o ninguno de sus campos editables se ve (pestaña sin abrir)
+        editables = [f for f in fd.fields if f.type not in ("hidden", "submit", "button", "reset", "image")]
+        fd.visible = bool(rf.get("visible", True)) and (not editables or any(f.visible for f in editables))
         forms.append(fd)
     orphans = raw.get("orphan_fields", [])
     if orphans:

@@ -70,7 +70,9 @@ function renderFields(a) {
   const warns = a.warnings.map((w) => `<div class="msg aviso">${esc(w)}</div>`).join("");
   const forms = a.forms.map((f) => `
     <h3>Formulario «${esc(f.id || f.name || f.key)}» · ${f.fields.length} campos
-      ${f.submit_buttons.length ? `· envío: ${f.submit_buttons.map(esc).join(", ")}` : ""}</h3>
+      ${f.submit_buttons.length ? `· envío: ${f.submit_buttons.map(esc).join(", ")}` : ""}
+      ${f.visible === false ? ' · <span class="aviso">oculto (pestaña o panel sin abrir)</span>' : ""}</h3>
+    ${f.destino_restringido ? `<div class="msg error" data-destino-restringido><strong>Destino de envío restringido:</strong> ${esc(f.destino_restringido)}. Se puede analizar, pero no se aprobará ni preparará un perfil operativo con este formulario.</div>` : ""}
     <table><thead><tr><th>Etiqueta</th><th>Tipo</th><th>Oblig.</th><th>Validaciones</th><th>Opciones</th><th>Selector</th></tr></thead><tbody>
     ${f.fields.map((c) => `<tr class="${c.visible ? "" : "oculto"}">
       <td>${esc(c.label || c.placeholder || c.name)}${c.confirms ? ' <span class="chip">confirmación</span>' : ""}${c.visible ? "" : ' <span class="chip">oculto</span>'}</td>
@@ -402,11 +404,28 @@ async function cargarPerfilesFormulario() {
   let lista = [];
   try { lista = await api("/api/perfiles-formulario"); } catch (e) { msg($("#perfil-p-msg"), e.message, "error"); return; }
   if (!lista.length) { $("#perfiles-lista").innerHTML = '<p class="ayuda">Sin perfiles todavía. Importe el que descargó de la vista previa.</p>'; return; }
-  $("#perfiles-lista").innerHTML = `<table><thead><tr><th></th><th>Perfil</th><th>Formulario</th><th>Campos</th><th>Estado</th></tr></thead><tbody>
+  // E15: un borrador nunca aprobado («pendiente de revisión» o archivo no válido) se puede eliminar desde aquí
+  const borrable = (p) => p.estado === "pendiente_revision" || p.estado === "no_valido";
+  $("#perfiles-lista").innerHTML = `<table><thead><tr><th></th><th>Perfil</th><th>Formulario</th><th>Campos</th><th>Estado</th><th></th></tr></thead><tbody>
     ${lista.map((p) => `<tr><td><input type="radio" name="perfil-elegido" value="${esc(p.archivo)}" ${p.archivo === perfilSel.archivo ? "checked" : ""} ${p.estado === "no_valido" ? "disabled" : ""}></td>
       <td>${esc(p.nombre || p.perfil || p.archivo)}</td><td>${esc(p.url)}</td><td>${p.campos}</td>
-      <td class="estado ${p.estado === "aprobado" ? "confirmada" : "incierta"}">${esc(TXT_PERFIL[p.estado] || p.estado)}</td></tr>`).join("")}</tbody></table>`;
+      <td class="estado ${p.estado === "aprobado" ? "confirmada" : "incierta"}">${esc(TXT_PERFIL[p.estado] || p.estado)}</td>
+      <td>${borrable(p) ? `<button class="pf-eliminar" data-archivo="${esc(p.archivo)}" title="Elimina este borrador (no aprobado)">Eliminar borrador</button>` : ""}</td></tr>`).join("")}</tbody></table>`;
   document.querySelectorAll('input[name="perfil-elegido"]').forEach((r) => r.addEventListener("change", () => abrirPerfil(r.value)));
+  document.querySelectorAll("button.pf-eliminar").forEach((b) => b.addEventListener("click", async () => {
+    const archivo = b.dataset.archivo;
+    if (b.dataset.confirmar !== "1") {        // dos pulsaciones, sin ventana nativa
+      b.dataset.confirmar = "1"; b.textContent = "Pulse otra vez para eliminar";
+      setTimeout(() => { if (b.isConnected) { b.dataset.confirmar = ""; b.textContent = "Eliminar borrador"; } }, 5000);
+      return;
+    }
+    try {
+      await api("/api/perfiles-formulario/" + encodeURIComponent(archivo), { method: "DELETE" });
+      if (perfilSel.archivo === archivo) { perfilSel.archivo = null; perfilSel.detalle = null; $("#perfil-detalle").hidden = true; }
+      msg($("#perfil-p-msg"), `Borrador «${archivo}» eliminado.`, "ok");
+    } catch (e) { msg($("#perfil-p-msg"), e.message, "error"); }
+    cargarPerfilesFormulario();
+  }));
 }
 
 function pintarPerfil(d) {
@@ -499,7 +518,7 @@ $("#btn-preparar").addEventListener("click", async () => {
   $("#lab-sel").innerHTML = labs.map((l) => `<option>${esc(l)}</option>`).join("");
   const st = await api("/api/status");
   $("#delay").value = st.typing_delay_ms;
-  $("#hosts-info").textContent = st.allowed_hosts.length ? "Permitidos: " + st.allowed_hosts.join(", ") : "No hay dominios externos permitidos.";
+  $("#hosts-info").textContent = st.allowed_hosts.length ? "Dominios registrados: " + st.allowed_hosts.join(", ") : "Ningún dominio externo registrado: se pueden analizar páginas públicas (robots.txt), no operar con ellas.";
   renderMapping();
   loadProfiles();
   cargarPerfilesFormulario();
@@ -529,30 +548,60 @@ function asistentePerfil() {
     const r = reglas.find(([, re]) => re.test(t));
     return r && esquema.datos.some((d) => d.ruta === r[0]) ? r[0] : (f.required ? "" : "@vacio");
   };
+  // E15: se puede elegir CUALQUIER formulario detectado (los ocultos, marcados); cada propuesta dice por qué
+  let analisis = null, formElegido = null;
+  const RELLENABLE = (f) => !["hidden", "submit", "button", "reset", "image", "file", "password"].includes(f.type);
+  const motivoDe = (f, ruta) => ruta && ruta !== "@vacio"
+    ? { clase: "con", texto: `propuesto: su rótulo o nombre se parece a «${ruta}»` }
+    : f.required ? { clase: "falta", texto: "sin equivalencia en Monitor y OBLIGATORIO: elija un dato o «@manual» (lo escribe la persona)" }
+      : { clase: "opcional", texto: "sin equivalencia en Monitor; es opcional y se deja vacío («@vacio»)" };
+  const pintarFormulario = (idx) => {
+    const form = analisis.forms[idx] || { fields: [] };
+    formElegido = form;
+    campos = form.fields.filter(RELLENABLE);
+    const usados = new Set();
+    campos.forEach((f) => { let l = logico(f); while (usados.has(l)) l = (l + "_2").slice(0, 40); usados.add(l); f._logico = l; });
+    const opciones = (sel) => ['<option value="">— elija —</option>'].concat(
+      esquema.datos.map((d) => `<option value="${esc(d.ruta)}"${d.ruta === sel ? " selected" : ""}>${esc(d.ruta)} · ${esc(d.descripcion)}</option>`),
+      esquema.especiales.map((d) => `<option value="${esc(d.ruta)}"${d.ruta === sel ? " selected" : ""}>${esc(d.ruta)} · ${esc(d.descripcion)}</option>`)).join("");
+    const props = campos.map((f) => sugerir(f));
+    const mot = campos.map((f, i) => motivoDe(f, props[i]));
+    const n = { con: mot.filter((m) => m.clase === "con").length, opcional: mot.filter((m) => m.clase === "opcional").length,
+      falta: mot.filter((m) => m.clase === "falta").length };
+    const resumen = !campos.length ? "Este formulario no tiene campos rellenables."
+      : `${n.con} con dato de Monitor propuesto · ${n.opcional} opcional(es) sin equivalencia (se dejan vacíos) · ${n.falta} obligatorio(s) sin equivalencia.`
+        + (n.con === 0 ? " Ningún campo corresponde a datos de un expediente de Monitor: este formulario no parece un trámite de Cauce." : "");
+    $("#ap-campos").innerHTML =
+      (form.destino_restringido ? `<div class="msg error" id="ap-restringido"><strong>Destino de envío restringido:</strong> ${esc(form.destino_restringido)}. Puede guardar un borrador, pero no se aprobará ni se usará para operar.</div>` : "")
+      + `<h3>2 · Revise qué dato va en cada campo</h3><p class="ayuda" id="ap-resumen">${esc(resumen)}</p>`
+      + (campos.length ? `<table><thead><tr><th>Campo del formulario</th><th>Tipo</th><th>Obligatorio</th><th>Dato de Monitor</th><th>Por qué</th></tr></thead><tbody>` +
+        campos.map((f, i) => `<tr data-motivo="${mot[i].clase}"><td><b>${esc(f.label || f.name || f.key)}</b><br><span class="ayuda">${esc(f.key)}</span></td><td>${esc(f.type)}</td>
+          <td>${f.required ? "sí" : "no"}</td><td><select data-ap="${i}">${opciones(props[i])}</select></td><td class="ayuda">${esc(mot[i].texto)}</td></tr>`).join("") + "</tbody></table>" : "");
+    $("#ap-acciones").hidden = !campos.length; $("#ap-aprobar").disabled = true; guardado = null;
+    $("#ap-aprobar").title = form.destino_restringido ? "Destino de envío restringido: no se puede aprobar" : "";
+  };
   $("#ap-analizar").addEventListener("click", async () => {
     const url = $("#ap-url").value.trim(), nombre = $("#ap-nombre").value.trim();
     if (!/^[a-z][a-z0-9_]{0,39}$/.test(nombre)) return msg("El nombre del perfil: minúsculas, dígitos y guion bajo (empieza por letra).", true);
     if (!url) return msg("Escriba la dirección del formulario.", true);
     msg("Analizando el formulario (se abre sin rellenar nada)…");
+    $("#ap-formularios").innerHTML = ""; $("#ap-campos").innerHTML = ""; $("#ap-acciones").hidden = true;
     try {
       esquema = esquema || await api("/api/esquema-monitor");
       const r = await api("/api/analyze", { method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ mode: "url", url, authorized: $("#ap-autorizado").checked }) });
-      const a = r.analysis;
-      if (a.safety && a.safety.blocked) return msg("La página exige intervención humana (CAPTCHA o similar): no se puede automatizar.", true);
-      const form = (a.forms || []).find((f) => (f.fields || []).length) || { fields: [] };
-      campos = form.fields.filter((f) => !["hidden", "submit", "button", "reset", "image", "file", "password"].includes(f.type));
-      const usados = new Set();
-      campos.forEach((f) => { let l = logico(f); while (usados.has(l)) l = (l + "_2").slice(0, 40); usados.add(l); f._logico = l; });
-      const opciones = (sel) => ['<option value="">— elija —</option>'].concat(
-        esquema.datos.map((d) => `<option value="${esc(d.ruta)}"${d.ruta === sel ? " selected" : ""}>${esc(d.ruta)} · ${esc(d.descripcion)}</option>`),
-        esquema.especiales.map((d) => `<option value="${esc(d.ruta)}"${d.ruta === sel ? " selected" : ""}>${esc(d.ruta)} · ${esc(d.descripcion)}</option>`)).join("");
-      $("#ap-campos").innerHTML = campos.length ? `<h3>2 · Revise qué dato va en cada campo</h3><table><thead><tr><th>Campo del formulario</th><th>Tipo</th><th>Obligatorio</th><th>Dato de Monitor</th></tr></thead><tbody>` +
-        campos.map((f, i) => `<tr><td><b>${esc(f.label || f.name || f.key)}</b><br><span class="ayuda">${esc(f.key)}</span></td><td>${esc(f.type)}</td>
-          <td>${f.required ? "sí" : "no"}</td><td><select data-ap="${i}">${opciones(sugerir(f))}</select></td></tr>`).join("") + "</tbody></table>"
-        : '<p class="ayuda">No se encontraron campos rellenables en esa página.</p>';
-      $("#ap-acciones").hidden = !campos.length; $("#ap-aprobar").disabled = true; guardado = null;
-      msg(campos.length ? `${campos.length} campo(s) detectados en ${a.source_label}. Revise las sugerencias: ningún campo obligatorio puede quedar sin dato.` : "Sin campos.");
+      analisis = r.analysis;
+      if (analisis.safety && analisis.safety.blocked) return msg("La página exige intervención humana (CAPTCHA o similar): no se puede automatizar.", true);
+      const conCampos = analisis.forms.map((f, i) => ({ f, i, n: f.fields.filter(RELLENABLE).length })).filter((x) => x.n);
+      if (!conCampos.length) return msg("No se encontraron campos rellenables en esa página.", true);
+      const primero = (conCampos.find((x) => x.f.visible !== false) || conCampos[0]).i;
+      $("#ap-formularios").innerHTML = `<label for="ap-form-sel">Formulario (${conCampos.length} con campos)</label> <select id="ap-form-sel">` +
+        conCampos.map(({ f, i, n }) => `<option value="${i}"${i === primero ? " selected" : ""}>«${esc(f.id || f.name || f.key)}» · ${n} campo(s)${f.submit_buttons.length ? " · envío: " + esc(f.submit_buttons.join(", ")) : ""}${f.visible === false ? " · OCULTO" : ""}${f.destino_restringido ? " · destino restringido" : ""}</option>`).join("") + "</select>"
+        + (conCampos.some((x) => x.f.visible === false) ? ' <span class="ayuda">«OCULTO»: está en una pestaña o panel que la persona tiene que abrir antes de usarlo.</span>' : "");
+      $("#ap-form-sel").addEventListener("change", (ev) => pintarFormulario(+ev.target.value));
+      pintarFormulario(primero);
+      msg(`${conCampos.length} formulario(s) con campos en ${analisis.source_label}. Elija el formulario y revise las sugerencias: ningún campo obligatorio puede quedar sin dato.`
+        + (analisis.warnings || []).filter((w) => /página pública/.test(w)).map((w) => " " + w).join(""));
     } catch (e) { msg(e.message, true); }
   });
   $("#ap-guardar").addEventListener("click", async () => {
@@ -581,13 +630,18 @@ function asistentePerfil() {
     }
     const perfil = { version: 1, formulario_id: "frm_" + nombre, perfil: nombre, nombre: nombre.replace(/_/g, " "),
       url: $("#ap-url").value.trim(), campos_formulario: cf, campos_expediente: ce, equivalencias: eq,
-      _borrador: { estado: "pendiente_revision" } };
+      _borrador: { estado: "pendiente_revision", formulario: formElegido ? formElegido.key : null,
+        destino_envio: formElegido ? formElegido.action_url || null : null,
+        destino_restringido: formElegido ? formElegido.destino_restringido || null : null } };
     try {
-      await api("/api/perfiles-formulario/importar", { method: "POST", headers: { "Content-Type": "application/json" },
+      const d = await api("/api/perfiles-formulario/importar", { method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ perfil, reemplazar: $("#ap-reemplazar").checked }) });
-      guardado = nombre; $("#ap-aprobar").disabled = false;
-      msg(`Perfil «${nombre}» guardado (pendiente de aprobación).` + (notas.length ? ` Equivalencias propuestas: ${notas.join(" · ")}.` : "") +
-        " Paso 4: escriba quién lo revisó y apruébelo.");
+      guardado = nombre;
+      const bloqueado = !!(formElegido && formElegido.destino_restringido) || d.solo_borrador;
+      $("#ap-aprobar").disabled = bloqueado;
+      msg(`Perfil «${nombre}» guardado como borrador (pendiente de aprobación).` + (notas.length ? ` Equivalencias propuestas: ${notas.join(" · ")}.` : "") +
+        (bloqueado ? " No se puede aprobar: " + (formElegido && formElegido.destino_restringido ? "su destino de envío está restringido." : d.aviso || "el dominio no está registrado.")
+          + " Si no lo necesita, elimínelo en la lista de perfiles (P)." : " Paso 4: escriba quién lo revisó y apruébelo."));
       cargarPerfilesFormulario();
     } catch (e) { msg(e.message, true); }
   });

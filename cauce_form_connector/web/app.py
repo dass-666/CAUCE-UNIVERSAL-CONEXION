@@ -33,7 +33,7 @@ from ..matcher import apply_manual, match_fields
 from ..models import AnalysisResult, Mapping
 from ..operaciones import OperacionBloqueada, RegistroOperaciones
 from ..red.montaje import crear_diagnostico
-from ..page_inspector import BrowserSession, BrowserWorker
+from ..page_inspector import AccesoRestringido, BrowserSession, BrowserWorker
 from ..settings import Settings, get_settings
 from ..url_policy import UrlNotAllowed, UrlPolicy
 
@@ -119,6 +119,7 @@ class Workspace:
         self.ultimas_etapas: Optional[dict] = None  # E14: informe del último recorrido por etapas (sin valores)
         self.auto = MOD.EstadoAutomatica()
         self.expediente_actual: Optional[dict] = None  # expediente preparado con un perfil aprobado (sin valores)
+        self.lectura_publica = False                     # E15: lo cargado se analizó como página pública (no se rellena)
         # Bloque C: registro durable de operaciones confirmadas (antes del clic, en disco)
         self.registro = RegistroOperaciones(settings.data_dir, dueno=True)
         for ev in self.registro.eventos:
@@ -336,6 +337,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     def analyze(body: AnalyzeIn, request: Request) -> dict[str, Any]:
         with ws.lock:
             ws.audit.new_run()
+            ws.lectura_publica = False
             if body.mode == "html":
                 if not body.html.strip():
                     raise HTTPException(400, "Pegue o cargue un HTML.")
@@ -347,23 +349,41 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
                     s = ws.browser()
                     ws.analysis = ws.worker.run(lambda: (s.open_html(body.html), s.inspect())[1])
             elif body.mode in ("url", "lab"):
+                modo = "local"
                 if body.mode == "lab":
                     if body.lab not in lab_list():
                         raise HTTPException(404, "Formulario de laboratorio inexistente.")
                     url = str(request.base_url).rstrip("/") + "/lab/" + body.lab
                     guard = UrlPolicy(allow_file=False).guard(False)   # el laboratorio es local
                 else:
+                    # E15: la misma regla que Monitor para ANALIZAR (página pública + robots.txt); operar exige registro
                     try:
-                        url = ws.policy.check(body.url, body.authorized)
-                        guard = ws.policy.guard(body.authorized)
+                        url, modo = ws.policy.check_analisis(body.url)
+                        guard = ws.policy.guard_analisis(url, modo)
                     except UrlNotAllowed as exc:
                         ws.audit.log("url_rejected", detail=str(exc))
                         raise HTTPException(403, str(exc))
                 s = ws.browser()
+                publica = modo == "lectura_publica"
+                ws.lectura_publica = publica
                 try:
-                    ws.analysis = ws.worker.run(lambda: (s.open_url(url, guard), s.inspect())[1])
+                    ws.analysis = ws.worker.run(lambda: (s.open_url(url, guard, solo_lectura=publica), s.inspect())[1])
+                except AccesoRestringido as exc:
+                    ws.audit.log("analyze_detenido", detail=str(exc)[:200])
+                    raise HTTPException(409, str(exc))
                 except Exception as exc:
                     raise HTTPException(502, f"No se pudo abrir la página: {str(exc).splitlines()[0][:200]}")
+                # destino de envío de cada formulario: restringido (no registrado / robots.txt) → aviso aquí, bloqueo al
+                # aprobar y al preparar
+                from .. import lectura_publica as LP
+                cache: dict = {}
+                for fd in ws.analysis.forms:
+                    if fd.action_url:
+                        fd.destino_restringido = LP.destino_restringido(fd.action_url, ws.policy.registrado, cache)
+                if publica:
+                    ws.analysis.warnings.append(
+                        "Análisis de una página pública (solo lectura): se puede revisar y guardar un borrador de perfil; "
+                        "para rellenar, aprobar u operar, registre el dominio en «Estado de Cauce → Dominios autorizados».")
             else:
                 raise HTTPException(400, "Modo no válido.")
             a = ws.analysis
@@ -406,6 +426,9 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     def fill(body: FillIn, request: Request) -> dict[str, Any]:
         if ws.session is None or not ws.session.loaded:
             raise HTTPException(400, "El relleno necesita el análisis con navegador (HTML con navegador, URL o laboratorio).")
+        if ws.lectura_publica:
+            raise HTTPException(409, "Esta página se analizó como página pública (solo lectura): no se rellena. Para operar "
+                                     "con ella, registre su dominio en «Estado de Cauce → Dominios autorizados» y analícela de nuevo.")
         if not ws.rows:
             raise HTTPException(400, "Cargue datos primero.")
         if not 0 <= body.row_index < len(ws.rows):
@@ -581,6 +604,12 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     @app.get("/api/perfiles-formulario/{nombre}")
     def perfil_detalle(nombre: str) -> dict[str, Any]:
         return PF.detalle(ws.settings, nombre)
+
+    @app.delete("/api/perfiles-formulario/{nombre}")
+    def perfil_eliminar(nombre: str) -> dict[str, Any]:
+        r = PF.eliminar(ws.settings, nombre)
+        ws.audit.log("perfil_formulario_eliminado", codigo=nombre)
+        return r
 
     @app.post("/api/perfiles-formulario/{nombre}/correspondencias")
     def perfil_corregir(nombre: str, body: PF.CorrespondenciasIn) -> dict[str, Any]:

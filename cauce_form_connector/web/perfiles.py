@@ -180,6 +180,7 @@ def importar(settings: Any, body: ImportarIn) -> dict:
     destino = carpeta(settings) / f"{nombre}.json"
     tmp = destino.with_suffix(".importando")
     tmp.write_text(json.dumps(body.perfil, ensure_ascii=False, indent=2), "utf-8")
+    solo_borrador, aviso = False, None
     try:
         P.cargar_formulario(tmp)
         UrlPolicy.load(settings.allowed_hosts_file).check(body.perfil["url"], True)   # dominio en la lista
@@ -187,14 +188,43 @@ def importar(settings: Any, body: ImportarIn) -> dict:
         tmp.unlink(missing_ok=True)
         raise HTTPException(400, str(exc))
     except UrlNotAllowed as exc:
-        tmp.unlink(missing_ok=True)
-        raise HTTPException(403, f"El dominio del perfil no está autorizado en este puesto: {exc}")
+        # E15: una página PÚBLICA (robots.txt) se puede guardar como borrador para revisarlo; aprobarlo u operar con él
+        # sigue exigiendo el dominio registrado
+        from .. import lectura_publica as LP
+        ok, _motivo = LP.comprobar(str(body.perfil.get("url") or ""))
+        if not ok:
+            tmp.unlink(missing_ok=True)
+            raise HTTPException(403, f"El dominio del perfil no está autorizado en este puesto: {exc}")
+        solo_borrador = True
+        aviso = ("página pública con dominio sin registrar: se guarda como borrador; para aprobarlo, registre el dominio "
+                 "en «Estado de Cauce → Dominios autorizados»")
     if destino.exists() and not body.reemplazar:
         tmp.unlink(missing_ok=True)
         raise HTTPException(409, "Ya existe un perfil con ese nombre. Marque «reemplazar» para sustituirlo (tendrá que "
                                  "aprobarlo de nuevo si cambió).")
     tmp.replace(destino)
-    return detalle(settings, nombre)
+    return {**detalle(settings, nombre), "solo_borrador": solo_borrador, "aviso": aviso}
+
+
+def eliminar(settings: Any, nombre: str) -> dict:
+    """E15: elimina un BORRADOR (nunca aprobado). Un perfil aprobado, o que lo estuvo, no se borra desde aquí: su
+    aprobación y su firma quedan como registro de lo que se usó para operar."""
+    p = _ruta(settings, nombre)
+    try:
+        cfg = P.cargar_formulario(p)
+        perfil = cfg["perfil"]
+        aprobado_alguna_vez = P.info_perfil(cfg, settings) is not None
+    except P.ConfigInvalida:
+        try:
+            perfil = str(json.loads(p.read_text("utf-8")).get("perfil") or nombre)
+        except (OSError, ValueError, AttributeError):
+            perfil = nombre
+        aprobado_alguna_vez = False
+    if _NOMBRE.match(perfil or "") and (aprobado_alguna_vez or _aprobacion_ruta(settings, perfil).exists()):
+        raise HTTPException(409, "Este perfil está o estuvo aprobado: no se elimina desde la interfaz (queda como registro "
+                                 "de lo que se usó para operar). Solo se eliminan borradores no aprobados.")
+    p.unlink()
+    return {"eliminado": nombre}
 
 
 def corregir(settings: Any, nombre: str, body: CorrespondenciasIn) -> dict:
@@ -303,11 +333,20 @@ def preparar(ws: Any, body: PrepararIn, rellenar) -> dict:
     def abrir():
         s.open_url(url, policy.guard(body.autorizado))
         return s.inspect()
-    with ws.lock:
-        analisis = ws.worker.run(abrir)
+    from ..page_inspector import AccesoRestringido
+    try:
+        with ws.lock:
+            analisis = ws.worker.run(abrir)
+    except AccesoRestringido as exc:
+        raise HTTPException(409, str(exc))
     ws.analysis = analisis
+    ws.lectura_publica = False
     if analisis.safety.blocked:
         raise HTTPException(409, "La página exige intervención humana (CAPTCHA o uso humano): Forms no la rellena.")
+    from ..lectura_publica import restriccion_de_perfil
+    restringido = restriccion_de_perfil(analisis, cfg["campos_formulario"].values(), policy.registrado)
+    if restringido:
+        raise HTTPException(409, f"Destino de envío restringido ({restringido}): Forms no prepara este expediente.")
     est = comparar_estructura(analisis, settings, cfg)
     if est["coincide"] is False:
         raise HTTPException(409, json.dumps({"detalle": "La estructura del formulario cambió desde que se aprobó el perfil: "

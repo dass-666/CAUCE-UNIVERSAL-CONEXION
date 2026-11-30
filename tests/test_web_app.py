@@ -62,8 +62,9 @@ def test_api_full_flow(live):
 
 def test_api_rejects_unauthorized_urls(live):
     c = httpx.Client(base_url=live["base"], timeout=30)
-    r = c.post("/api/analyze", json={"mode": "url", "url": "https://www.ejemplo-tercero.com/form", "authorized": True})
-    assert r.status_code == 403 and "lista de permitidos" in r.json()["detail"]
+    r = c.post("/api/analyze", json={"mode": "url", "url": "https://www.ejemplo-tercero.invalid/form", "authorized": True})
+    # E15: sin registro solo se analiza una página pública cuyo robots.txt lo admita; si no se puede saber, no
+    assert r.status_code == 403 and "No se analiza" in r.json()["detail"]
     r = c.post("/api/analyze", json={"mode": "lab", "lab": "../../secreto.html"})
     assert r.status_code == 404
 

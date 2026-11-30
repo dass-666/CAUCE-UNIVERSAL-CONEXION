@@ -195,9 +195,16 @@
       d.options = Array.from(el.options).map((o) => ({ value: o.value, label: clean(o.text), selected: o.selected }));
     }
     if (type === "radio") {
+      // E15: un grupo con rol radiogroup y nombre accesible manda; la leyenda del <fieldset> solo cuenta si el fieldset
+      // contiene únicamente ese grupo de radios (si agrupa más controles, p. ej. «More Options», no es su pregunta).
+      const rg = el.closest("[role=radiogroup]");
+      const rgNombre = rg ? (rg.getAttribute("aria-label") || (rg.getAttribute("aria-labelledby") || "").split(/\s+/)
+        .map((id) => document.getElementById(id)).filter(Boolean).map(textOf).join(" ")) : "";
       const group = el.closest("fieldset");
       const legend = group ? group.querySelector("legend") : null;
-      d.group_label = legend ? textOf(legend) : "";
+      const exclusivo = !!group && Array.from(group.querySelectorAll("input:not([type=hidden]),select,textarea"))
+        .every((x) => x.type === "radio" && x.name === el.name);
+      d.group_label = clean(rgNombre || "") || (legend && exclusivo ? textOf(legend) : "");
     }
     return d;
   };
@@ -388,6 +395,9 @@
       index: i, selector: f.id ? "#" + esc(f.id) : cssPath(f), name: f.getAttribute("name") || "",
       id: f.id || "", action: f.getAttribute("action") || "", method: (f.getAttribute("method") || "get").toLowerCase(),
       fields, submit_buttons: submits,
+      // E15: destino resuelto (getAttribute evita que un campo llamado «action» lo tape) y si el formulario se ve
+      action_url: (() => { try { return /^https?:/.test(document.baseURI) ? new URL(f.getAttribute("action") || "", document.baseURI).href : ""; } catch (_) { return ""; } })(),
+      visible: isVisible(f),
     });
   });
 

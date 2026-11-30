@@ -56,13 +56,53 @@ class UrlPolicy:
             raise UrlNotAllowed("La URL no tiene dominio.")
         if host in LOCAL_HOSTS and self.allow_local:
             return url
-        if not user_declares_authorization:
-            raise UrlNotAllowed("Debe declarar que tiene autorización para automatizar esta página.")
-        if not any(host == h or host.endswith("." + h) for h in self.allowed_hosts):
+        if not self.registrado(host):
             raise UrlNotAllowed(
-                f"El dominio '{host}' no está en la lista de permitidos (config/allowed_hosts.json)."
+                f"El dominio '{host}' no está registrado: para rellenar u operar con él, regístrelo en "
+                "«Estado de Cauce → Dominios autorizados» (Monitor). Analizar una página pública no lo necesita."
             )
+        if not user_declares_authorization:
+            raise UrlNotAllowed("Confirme que este sitio está autorizado para operar con Cauce (casilla junto a la dirección).")
         return url
+
+    def registrado(self, host: str) -> bool:
+        h = (host or "").lower().rstrip(".")
+        return any(h == d or h.endswith("." + d) for d in self.allowed_hosts)
+
+    # ----------------------------------------------------------------- E15 · análisis (solo lectura)
+    def check_analisis(self, url: str) -> tuple[str, str]:
+        """Regla de ANÁLISIS, la misma que Monitor: (url, modo). modo = «local» | «registrado» | «lectura_publica».
+        Un dominio no registrado se analiza solo si es https y su robots.txt admite la lectura automática (con el puesto
+        aislado lo comprueba Monitor y abre el paso unos minutos). Nada de lo analizado así se rellena ni se envía."""
+        parts = urlsplit(url.strip())
+        scheme, host = parts.scheme.lower(), (parts.hostname or "").lower()
+        if scheme == "file" or (host in LOCAL_HOSTS and self.allow_local):
+            return self.check(url, False), "local"
+        if scheme not in ("http", "https") or not host:
+            raise UrlNotAllowed("La dirección debe ser http(s)://dominio/ruta.")
+        if parts.username or parts.password:
+            raise UrlNotAllowed("La dirección no puede llevar usuario ni contraseña.")
+        if self.registrado(host):
+            return url, "registrado"
+        from . import lectura_publica
+        ok, motivo = lectura_publica.comprobar(url, conceder=True)
+        if not ok:
+            raise UrlNotAllowed(f"No se analiza: {motivo}. Para operar con un sitio, regístrelo en "
+                                "«Estado de Cauce → Dominios autorizados».")
+        return url, "lectura_publica"
+
+    def guard_analisis(self, url: str, modo: str) -> "Callable[[str], bool]":
+        """Navegaciones permitidas durante un análisis: en lectura pública, solo el mismo host por https."""
+        if modo != "lectura_publica":
+            return self.guard(True)
+        host = (urlsplit(url).hostname or "").lower()
+
+        def _ok(u: str) -> bool:
+            if u.startswith(("about:", "data:", "blob:")):
+                return True
+            p = urlsplit(u)
+            return p.scheme == "https" and (p.hostname or "").lower() == host
+        return _ok
 
 
     def guard(self, user_declares_authorization: bool) -> "Callable[[str], bool]":
