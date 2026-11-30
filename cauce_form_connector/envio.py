@@ -127,6 +127,21 @@ def enviar_protegido(session: BrowserSession, confirmation_phrase: str, registro
     loc = session.page.locator("button[type=submit], input[type=submit], form button:not([type])")
     if button_text:
         loc = loc.filter(has_text=button_text)
+    if loc.count() == 0 or not loc.first.is_visible():
+        # E15: formularios de JavaScript (p. ej. citas): el envío es un botón normal («Confirm», «Confirmar»…) fuera de
+        # <form>. Se acepta SOLO si hay exactamente UN control visible y habilitado clasificado como envío.
+        from .analizador_formularios import CONTROLES_JS
+        from .etapas import CONTROLES_SELECTOR
+        try:
+            ctl = session.page.evaluate(CONTROLES_JS) or {}
+        except Exception:  # noqa: BLE001
+            ctl = {}
+        envios = [c for c in ctl.get("controles") or [] if c.get("tipo") == "envio" and c.get("visible")
+                  and not c.get("deshabilitado") and (not button_text or button_text.lower() in (c.get("texto") or "").lower())]
+        if len(envios) == 1:
+            loc = session.page.locator(CONTROLES_SELECTOR).nth(int(envios[0]["indice"]))
+        elif len(envios) > 1:
+            raise LookupError("Hay más de un botón que podría enviar: no se elige. Envíe desde la ventana.")
     if loc.count() == 0:
         raise LookupError("No se encontró un botón de envío.")
     if not loc.first.is_visible():

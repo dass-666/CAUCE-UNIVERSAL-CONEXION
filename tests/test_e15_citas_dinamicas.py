@@ -313,3 +313,24 @@ def test_boton_de_envio_en_ingles(puesto, boton):
         assert s.contador["registrar"] == 0
     finally:
         s.cerrar()
+
+@pytest.mark.browser
+def test_confirmacion_supervisada_con_boton_de_javascript_y_sin_duplicado(puesto, sitio):
+    """ENVIAR pulsa el ÚNICO botón de envío visible aunque no sea type=submit; el resultado queda registrado y el mismo
+    expediente no se puede volver a enviar (protección contra duplicados)."""
+    ws, base = puesto
+    _aprobar(base, _perfil(sitio.url, ["/consulta/horas"]))
+    httpx.post(base + "/api/modalidad", json={"modalidad": "supervisada"}, timeout=T)
+    r = httpx.post(base + "/api/expediente/preparar", json={"perfil": "citas_ficticias", "expediente": EXP,
+                                                           "por_etapas": True, "delay_ms": 0}, timeout=T)
+    assert r.json()["envio_permitido"] is True, r.text
+    e = httpx.post(base + "/api/submit", json={"phrase": "ENVIAR"}, timeout=T)
+    assert e.status_code == 200, e.text
+    assert sitio.contador["registrar"] == 1
+    ops = httpx.get(base + "/api/operaciones").json()["operaciones"]
+    assert ops and ops[0]["estado"] in ("incierta", "confirmada")
+    # el mismo expediente otra vez: no sale un segundo envío
+    httpx.post(base + "/api/expediente/preparar", json={"perfil": "citas_ficticias", "expediente": EXP,
+                                                       "por_etapas": True, "delay_ms": 0}, timeout=T)
+    e2 = httpx.post(base + "/api/submit", json={"phrase": "ENVIAR"}, timeout=T)
+    assert e2.status_code in (403, 409) and sitio.contador["registrar"] == 1, e2.text
