@@ -160,16 +160,31 @@
     return clean(out.join(" | ")).slice(0, 300);
   };
 
+  // E15: obligatorio aunque la página no use `required`: aria-required, clase («required», «obligatorio»,
+  // «mandatory») en el campo o su rótulo, o un asterisco al final del rótulo (o un marcador «*» dentro del <label>).
+  const obligatorioPor = (el, rotulo) => {
+    if (el.required) return "";
+    if (el.getAttribute("aria-required") === "true") return "aria";
+    const RE = /(^|[\s_-])(required|obligatori[oa]s?|mandatory|is-required)($|[\s_-])/i;
+    if (RE.test(el.className || "") || el.getAttribute("data-required") === "true") return "clase";
+    const lab = el.id ? document.querySelector(`label[for="${el.id.replace(/"/g, '\\"')}"]`) : el.closest("label");
+    if (lab && (RE.test(lab.className || "") || Array.from(lab.querySelectorAll("*")).some((n) => clean(n.textContent) === "*"))) return "asterisco";
+    if (/\*\s*:?\s*$/.test(rotulo || "") || /^\s*\*/.test(rotulo || "")) return "asterisco";
+    return "";
+  };
+
   const describe = (el) => {
     const tag = el.tagName.toLowerCase();
     let type = tag === "input" ? (el.getAttribute("type") || "text").toLowerCase() : tag;
     if (tag === "select") type = el.multiple ? "select-multiple" : "select";
+    const rotulo = labelFor(el);
     const d = {
+      obligatorio_por: ["hidden", "submit", "button", "reset", "image"].includes(type) ? "" : obligatorioPor(el, rotulo),
       tag, type,
       name: el.getAttribute("name") || "",
       id: el.id || "",
       selector: selectorFor(el),
-      label: labelFor(el),
+      label: rotulo,
       placeholder: el.getAttribute("placeholder") || "",
       aria_label: el.getAttribute("aria-label") || "",
       autocomplete: (el.getAttribute("autocomplete") || "").toLowerCase(),

@@ -52,7 +52,87 @@ MOTIVOS = {
     "ERROR_TRAS_ENVIAR": "El portal respondió con un error después de enviar.",
     "ENVIO_NO_REALIZADO": "No salió ningún envío.",
     "ERROR_INESPERADO": "No se pudo leer la página.",
+    "VENTANA_EMERGENTE": "Una ventana emergente tapa el formulario y no es solo informativa (pide datos, consentimiento o un inicio de sesión): la decide una persona.",
+    "VENTANA_NO_SE_CIERRA": "Una ventana informativa tapa el formulario y no se cerró.",
+    "ELEGIR_EN_LA_PAGINA": "La etapa no tiene campos que rellenar y no deja continuar: falta una elección en la página (p. ej. día u hora).",
 }
+
+# E15 · Ventanas emergentes que tapan el formulario (solo LECTURA). Devuelve la ventana visible encima, su clase:
+#  - «acceso»: pide contraseña o iniciar sesión, o hay un CAPTCHA → se detiene (no se resuelve ni se rodea);
+#  - «consentimiento»: cookies, términos, privacidad → decide una persona (Cauce no acepta nada en su nombre);
+#  - «informativa»: solo texto y un botón de cerrar/continuar, sin campos → se cierra con un clic;
+#  - «desconocida»: lo demás → decide una persona.
+# Para cerrar una informativa marca el botón con `data-cauce-cerrar` (la única marca que Cauce pone en la página).
+VENTANA_JS = r"""() => {
+  const vis = (e) => { if (!e) return false; const r = e.getBoundingClientRect(); const cs = getComputedStyle(e);
+    return r.width > 40 && r.height > 30 && cs.visibility !== 'hidden' && cs.display !== 'none' && +cs.opacity !== 0; };
+  const norm = (t) => (t || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+  const visto = (e) => { if (!e) return false; const r = e.getBoundingClientRect(); const cs = getComputedStyle(e);
+    return r.width > 0 && r.height > 0 && cs.visibility !== 'hidden' && cs.display !== 'none'; };
+  const cands = [...document.querySelectorAll('dialog[open], [role=dialog], [role=alertdialog], [aria-modal=true], .modal.show, .modal.in, .modal[style*="display: block"], .swal2-popup, .ui-dialog')]
+    .filter(vis);
+  // genérico: algo fijo que tapa el centro de la pantalla
+  const centro = document.elementFromPoint(innerWidth / 2, innerHeight / 2);
+  if (!cands.length && centro) {
+    for (let n = centro; n && n !== document.body; n = n.parentElement) {
+      const cs = getComputedStyle(n);
+      if ((cs.position === 'fixed' || cs.position === 'sticky') && +(cs.zIndex || 0) >= 100 && vis(n)
+          && n.getBoundingClientRect().width < innerWidth * 0.98) { cands.push(n); break; }
+    }
+  }
+  if (!cands.length) return null;
+  const v = cands[cands.length - 1];
+  document.querySelectorAll('[data-cauce-cerrar]').forEach((e) => e.removeAttribute('data-cauce-cerrar'));
+  const texto = norm(v.innerText).slice(0, 2000);
+  const campos = [...v.querySelectorAll('input:not([type=hidden]), select, textarea')].filter(visto);
+  const botones = [...v.querySelectorAll('button, [role=button], a.btn, input[type=button], input[type=submit], .close, .btn-close')].filter(visto);
+  const titulo = norm((v.querySelector('h1,h2,h3,h4,h5,.modal-title') || {}).innerText || '').slice(0, 80);
+  if (v.querySelector('input[type=password]') || v.querySelector('iframe[src*=captcha], .g-recaptcha, .h-captcha, .cf-turnstile, altcha-widget')
+      || (campos.length && /(iniciar sesion|inicia sesion|log ?in|sign ?in|contrasena|password|captcha)/.test(texto)))
+    return {tipo: 'acceso', titulo, detalle: 'pide iniciar sesión o una verificación'};
+  if (/(cookie|consentimiento|consent|acepto los|i agree|terminos y condiciones|terms (and|&) conditions|politica de privacidad|privacy policy)/.test(texto))
+    return {tipo: 'consentimiento', titulo, detalle: 'pide aceptar cookies, términos o privacidad'};
+  if (campos.length) return {tipo: 'desconocida', titulo, detalle: 'la ventana tiene campos'};
+  const CERRAR = /^(x|×|✕|cerrar|close|continuar|continue|entendido|de acuerdo|ok|vale|got it|dismiss|omitir|skip)$/;
+  const rank = (b) => { const t = norm(b.innerText || b.value || b.getAttribute('aria-label') || b.title || '');
+    if (b.matches('[data-bs-dismiss], [data-dismiss], .btn-close, .close') || /^(x|×|✕|cerrar|close)$/.test(t) || /cerrar|close/.test(norm(b.getAttribute('aria-label') || ''))) return 2;
+    return CERRAR.test(t) ? 1 : 0; };
+  const b = botones.map((x) => [rank(x), x]).filter(([r]) => r > 0).sort((a, c) => c[0] - a[0])[0];
+  if (!b) return {tipo: 'desconocida', titulo, detalle: 'sin botón para cerrar'};
+  b[1].setAttribute('data-cauce-cerrar', '1');
+  return {tipo: 'informativa', titulo, boton: norm(b[1].innerText || b[1].getAttribute('aria-label') || '×').slice(0, 40)};
+}"""
+
+
+def ventana_emergente(session: Any) -> Optional[dict]:
+    try:
+        return session.page.evaluate(VENTANA_JS)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def despejar_ventanas(session: Any, audit: Optional[AuditLog] = None, maximo: int = 3) -> tuple[Optional[dict], list[str]]:
+    """Cierra hasta `maximo` ventanas INFORMATIVAS que tapen el formulario. Devuelve (veredicto o None, cerradas).
+    Ante una de acceso, consentimiento o desconocida NO toca nada: NECESITA_PERSONA."""
+    cerradas: list[str] = []
+    for _ in range(maximo):
+        v = ventana_emergente(session)
+        if not v:
+            return None, cerradas
+        if v.get("tipo") == "acceso":
+            return _persona("CAPTCHA_O_CONTROL_DE_SEGURIDAD", f"ventana «{v.get('titulo') or ''}»: {v.get('detalle')}"), cerradas
+        if v.get("tipo") != "informativa":
+            return _persona("VENTANA_EMERGENTE", f"«{v.get('titulo') or ''}»: {v.get('detalle')}"), cerradas
+        try:
+            session.page.locator("[data-cauce-cerrar]").first.click(timeout=3000)
+        except Exception:  # noqa: BLE001
+            return _persona("VENTANA_NO_SE_CIERRA", v.get("titulo") or ""), cerradas
+        cerradas.append(v.get("titulo") or v.get("boton") or "ventana")
+        if audit:
+            audit.log("ventana_informativa_cerrada", codigo=(v.get("boton") or "")[:40])
+        session.page.wait_for_timeout(500)              # animación de cierre
+        session.settle()
+    return (_persona("VENTANA_NO_SE_CIERRA") if ventana_emergente(session) else None), cerradas
 # Motivos de PUEDE_CONTINUAR
 ETAPA_COMPLETA, LISTO_PARA_ENVIAR, ENVIO_CONFIRMADO, ANALISIS_SIN_BLOQUEOS = (
     "ETAPA_COMPLETA", "LISTO_PARA_ENVIAR", "ENVIO_CONFIRMADO", "ANALISIS_SIN_BLOQUEOS")
@@ -151,6 +231,26 @@ def _vacio(session: Any, f: FieldDescriptor) -> bool:
     except Exception:  # noqa: BLE001
         return True
     return st.get("value") in ("", None) or (f.type == "checkbox" and st.get("value") == "false")
+
+
+def _invalidos(session: Any, campos: list[FieldDescriptor]) -> list[str]:
+    """E15 · Validación dinámica: claves de los campos que la página marcó como no válidos tras intentar continuar
+    (aria-invalid, :invalid, .is-invalid / .error). Se anotan como obligatorios («validacion»)."""
+    sels = [f.selector for f in campos]
+    try:
+        marcas = session.page.evaluate("""(sels) => sels.map((s) => { let e = null; try { e = document.querySelector(s); } catch (_) {}
+          if (!e) return false;
+          return e.getAttribute('aria-invalid') === 'true' || e.matches(':invalid') || /(^|\\s)(is-invalid|invalid|error|has-error)(\\s|$)/.test(e.className || '')
+            || /(^|\\s)(is-invalid|has-error|error)(\\s|$)/.test((e.parentElement && e.parentElement.className) || ''); })""", sels)
+    except Exception:  # noqa: BLE001
+        return []
+    out = []
+    for f, m in zip(campos, marcas):
+        if m:
+            if not f.required and not f.obligatorio_por:
+                f.obligatorio_por = "validacion"
+            out.append(f.key)
+    return out
 
 
 def _pulsar(session: Any, control: dict) -> bool:
@@ -311,6 +411,8 @@ def rellenar_por_etapas(session: Any, mapping: dict[str, Optional[str]], row: di
     ultimo_escrito: list[str] = []                 # claves escritas en la etapa de la que se viene
 
     for _pasada in range(max_etapas * 3):
+        # E15: una ventana informativa que tapa el formulario se cierra; las demás detienen el recorrido
+        v_ventana, cerradas = despejar_ventanas(session, audit)
         estado = leer_estado(session)
         analysis = session.inspect()
         visibles = _visibles(analysis, form_key)
@@ -323,7 +425,9 @@ def rellenar_por_etapas(session: Any, mapping: dict[str, Optional[str]], row: di
                                 "entrada": entrada, "firma": structure_signature_v2(visibles),
                                 "campos": sorted(f.key for f in visibles), "rellenados": 0}
         informe["etapas"].append(info)
-        v = _previo(session, estado, analysis)
+        if cerradas:
+            info["ventanas_cerradas"] = cerradas
+        v = v_ventana or _previo(session, estado, analysis)
         if v is None and entrada:
             informe["ruta"].append({"etapa": n_etapa, "firma": info["firma"], "campos": info["campos"]})
             if etapas_aprobadas is not None:
@@ -374,7 +478,17 @@ def rellenar_por_etapas(session: Any, mapping: dict[str, Optional[str]], row: di
         if siguiente.get("envia"):
             final = _persona("SIGUIENTE_PODRIA_ENVIAR")
             break
-        antes = _huella(estado, _visibles(session.inspect(), form_key))
+        v_ventana, cerradas2 = despejar_ventanas(session, audit)      # E15: nada debe tapar «Siguiente»
+        if cerradas2:
+            info.setdefault("ventanas_cerradas", []).extend(cerradas2)
+        if v_ventana:
+            final = dict(v_ventana, etapa=n_etapa)
+            break
+        if cerradas2:
+            estado = leer_estado(session)
+            siguiente = _control(estado, "siguiente") or siguiente
+        visibles_antes = _visibles(session.inspect(), form_key)
+        antes = _huella(estado, visibles_antes)
         try:
             envio_visto = _pulsar(session, siguiente)
         except Exception as exc:  # noqa: BLE001
@@ -384,13 +498,24 @@ def rellenar_por_etapas(session: Any, mapping: dict[str, Optional[str]], row: di
             final = _persona("RESULTADO_INCIERTO", "al pulsar «Siguiente» la página envió datos al servidor: no se "
                              "continúa ni se repite")
             break
-        estado2 = leer_estado(session)
-        despues = _huella(estado2, _visibles(session.inspect(), form_key))
+        # E15: etapas dinámicas (animaciones, contenido por JavaScript): se espera hasta ~5 s a que la etapa cambie
+        estado2, despues = leer_estado(session), None
+        for _espera in range(10):
+            despues = _huella(estado2, _visibles(session.inspect(), form_key))
+            if despues != antes or estado2.get("errores") or estado2.get("caducada"):
+                break
+            session.page.wait_for_timeout(500)
+            estado2 = leer_estado(session)
         if despues == antes:                       # la misma etapa: o lo explica la página, o no se sabe por qué
+            invalidos = _invalidos(session, visibles_antes)
             if estado2.get("caducada"):
                 final = _persona("SESION_CADUCADA", (estado2.get("errores") or [""])[0])
-            elif estado2.get("errores"):
-                final = _persona("ERROR_DE_VALIDACION", estado2["errores"][0])
+            elif estado2.get("errores") or invalidos:
+                # validación dinámica: los campos que la página marca como inválidos (y vacíos) son obligatorios
+                final = _persona("ERROR_DE_VALIDACION", (estado2.get("errores") or ["campos marcados como no válidos"])[0],
+                                 invalidos)
+            elif not [f for f in visibles_antes if f.fillable]:
+                final = _persona("ELEGIR_EN_LA_PAGINA")
             else:
                 final = _persona("ETAPA_NO_AVANZA")
             break

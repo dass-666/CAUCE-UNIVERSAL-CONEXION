@@ -8,6 +8,7 @@ llamar desde cualquier hilo sin romper nada, también en Windows.
 from __future__ import annotations
 
 import concurrent.futures as cf
+import os
 import queue
 import re
 import threading
@@ -135,6 +136,18 @@ _TRANSITORIOS = ("ERR_NETWORK_CHANGED", "ERR_CONNECTION_RESET", "ERR_CONNECTION_
 REINTENTO_S = 1.5
 
 
+import re as _re
+# E15 · rutas que nunca se aceptan como «consulta de lectura» (parecen de envío o de cambio de datos)
+RUTA_DE_ENVIO = _re.compile(r"(register|regist|book(ing)?/?$|submit|confirm|save|create|insert|update|delete|cancel|"
+                            r"enviar|guardar|reserv|crear|borrar|eliminar|pagar|pay|checkout|login|signin)", _re.I)
+
+
+def consulta_ruta(url: str) -> str:
+    """Ruta (sin dominio, consulta ni fragmento) con la que se declara una consulta de lectura."""
+    from urllib.parse import urlsplit
+    return (urlsplit(url).path or "/")[:200]
+
+
 def es_fallo_transitorio(mensaje: str) -> bool:
     return any(t in (mensaje or "") for t in _TRANSITORIOS)
 
@@ -170,6 +183,9 @@ class BrowserSession:
         # clave -> opciones de los cuadros de texto que se comprobó (o se aprobó) que abren una lista
         self.listas_texto: dict[str, list] = {}
         self.solo_lectura_red = False       # True durante la fase activa del análisis
+        self.consultas_lectura: set[str] = set()   # E15: rutas POST de solo consulta aprobadas en el perfil
+        self.consultas_permitidas = 0
+        self.escrituras_rutas: list[str] = []      # E15: rutas POST (xhr/fetch) que la página intentó (sin cuerpo)
         self.escrituras_bloqueadas = 0
         self.analisis_alterado: list[str] = []
         # Solo informativo (analizador): HTML tal como lo sirvió el sitio, antes de ejecutar JavaScript
@@ -294,8 +310,16 @@ class BrowserSession:
         self.veredicto_etapas = None
         # offline=True emula "sin conexión" en el propio Chromium: cubre lo que el enrutado de
         # Playwright no intercepta (p. ej. navigator.sendBeacon), además de abortar con route.
+        # E15: zona horaria de operación (la de Monitor) para las páginas que pintan las horas en la del navegador
+        tz = (os.environ.get("CAUCE_ZONA_HORARIA") or os.environ.get("MONITOREO_ZONA_HORARIA") or "").strip() or None
+        try:
+            if tz:
+                from zoneinfo import ZoneInfo
+                ZoneInfo(tz)
+        except Exception:  # noqa: BLE001  zona desconocida: la del equipo
+            tz = None
         self._context = self._browser.new_context(locale="es-ES", service_workers="block",
-                                                  accept_downloads=False, offline=offline)
+                                                  accept_downloads=False, offline=offline, timezone_id=tz)
         for js in self._init_scripts:
             self._context.add_init_script(js)
         self._context.set_default_timeout(self.settings.nav_timeout_ms)
@@ -306,6 +330,20 @@ class BrowserSession:
                 self.blocked_requests += 1
                 route.abort()
                 return
+            metodo = req.method.upper()
+            if metodo not in ("GET", "HEAD", "OPTIONS") and _mismo_sitio(req.url, self._url):
+                ruta = consulta_ruta(req.url)
+                es_consulta = (not req.is_navigation_request() and req.resource_type in ("xhr", "fetch")
+                               and ruta in self.consultas_lectura and not RUTA_DE_ENVIO.search(ruta))
+                if es_consulta and not self.solo_lectura_red:
+                    # E15: consulta de lectura declarada en el perfil aprobado (p. ej. horas disponibles): sale, se cuenta y
+                    # NO es un envío. Nunca una ruta que parezca de envío (registrar, reservar, confirmar…).
+                    self.consultas_permitidas += 1
+                    route.continue_()
+                    return
+                if ruta not in self.escrituras_rutas and len(self.escrituras_rutas) < 20 and not req.is_navigation_request() \
+                        and req.resource_type in ("xhr", "fetch"):
+                    self.escrituras_rutas.append(ruta)       # para que el asistente pregunte si son consultas
             if self.solo_lectura_red and req.method.upper() not in ("GET", "HEAD", "OPTIONS"):
                 # análisis: mientras se interactúa con la página, nada que pueda modificar datos sale hacia el servidor
                 self.escrituras_bloqueadas += 1
@@ -391,6 +429,8 @@ class BrowserSession:
         self._nav_guard = nav_guard
         self.solo_lectura_red = bool(solo_lectura)
         resp = None
+        self._url = url          # E15: las escrituras al sitio durante la PRIMERA carga también se vigilan
+        self.escrituras_rutas = []
         for intento in (1, 2):
             self._new_context(nav_guard=nav_guard)
             try:
@@ -465,6 +505,7 @@ class BrowserSession:
 
     def inspect(self) -> AnalysisResult:
         result = build_analysis(self.raw_scan(), self.source or "url", self.source_label, engine="browser")
+        result.escrituras_vistas = list(getattr(self, "escrituras_rutas", []) or [])
         conocidas = getattr(self, "listas_texto", None)
         if conocidas:                 # cuadros de texto ya comprobados (o aprobados en el perfil) como listas
             from .listas import TIPOS_TEXTO, promover

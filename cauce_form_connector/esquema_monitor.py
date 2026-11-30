@@ -39,8 +39,29 @@ ESQUEMA: dict[str, dict[str, Any]] = {
     "fechas_desde": {"tipo": "fecha", "descripcion": "opcional", "auto": False, "opcional": True},
     "fechas_hasta": {"tipo": "fecha", "descripcion": "opcional", "auto": False, "opcional": True},
     "modo": {"tipo": "codigo", "codigos": ["POR_DIA", "POR_HORARIO"], "auto": False},
+    # E15 · nombre y apellidos por separado. Si el expediente los trae, se usan tal cual. Si solo trae «nombre», se
+    # separan ÚNICAMENTE cuando no hay ambigüedad (exactamente dos palabras: «Ana García»); con más palabras
+    # («María José García López», «Juan de la Cruz») no se divide: el campo queda para la persona.
+    "nombres": {"tipo": "texto", "descripcion": "nombre(s) de pila (de «nombre» solo si no es ambiguo)", "auto": False,
+                "opcional": True, "derivado": True},
+    "apellidos": {"tipo": "texto", "descripcion": "apellido(s) (de «nombre» solo si no es ambiguo)", "auto": False,
+                  "opcional": True, "derivado": True},
 }
 CAMPOS = list(ESQUEMA)
+
+
+def partir_nombre(nombre: Any) -> Optional[tuple[str, str]]:
+    """(nombres, apellidos) si «nombre» se puede dividir SIN ambigüedad; si no, None (lo decide una persona).
+    Solo dos palabras, ninguna partícula (de, del, la, y, van, von…), sin iniciales ni guiones de compuesto."""
+    if not isinstance(nombre, str):
+        return None
+    partes = nombre.split()
+    if len(partes) != 2:
+        return None
+    if any(strip_accents(p).lower() in {"de", "del", "la", "las", "los", "y", "e", "van", "von", "da", "dos", "do", "di"}
+           or len(p) < 2 or p.endswith(".") for p in partes):
+        return None
+    return partes[0], partes[1]
 
 # (regex sobre etiqueta+name+id+placeholder normalizados, campo de Monitor o None, decisión, motivo). En orden.
 _REGLAS: list[tuple[str, Optional[str], str, str]] = [
@@ -108,16 +129,14 @@ def reconocer(f: FieldDescriptor, campos_formulario: list[FieldDescriptor]) -> d
 
     hay_apellidos = any(field_concept(g)[0] in ("apellido", "apellido2") for g in campos_formulario if g.form_key == f.form_key)
     if concepto in ("apellido", "apellido2"):
-        return {"campo": "nombre", "decision_maxima": "revisar", "evidencia": por,
-                "motivo": "el formulario separa nombre y apellidos y Monitor solo guarda el nombre completo: no se divide "
-                          "automáticamente"}
+        return {"campo": "apellidos", "decision_maxima": "revisar", "evidencia": por,
+                "motivo": "apellidos: del expediente si los trae; de «nombre» solo si no es ambiguo (dos palabras); si lo es, no se divide"}
     if concepto == "nombre_completo":
         return {"campo": "nombre", "decision_maxima": "automatico", "motivo": "nombre completo", "evidencia": por}
     if concepto == "nombre" or exacto == "nombre":
         if hay_apellidos:
-            return {"campo": "nombre", "decision_maxima": "revisar", "evidencia": por or "name",
-                    "motivo": "el formulario separa nombre y apellidos y Monitor solo guarda el nombre completo: no se "
-                              "divide automáticamente"}
+            return {"campo": "nombres", "decision_maxima": "revisar", "evidencia": por or "name",
+                    "motivo": "el formulario separa nombre y apellidos: nombre(s) de pila; de «nombre» solo si no es ambiguo; si lo es, no se divide"}
         return {"campo": "nombre", "decision_maxima": "revisar", "evidencia": por or "name",
                 "motivo": "«nombre» sin «completo»: confirmar que el formulario pide el nombre completo"}
     return {"campo": None, "decision_maxima": "humano", "evidencia": por or "",

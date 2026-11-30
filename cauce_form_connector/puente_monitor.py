@@ -139,6 +139,10 @@ def campos_manuales(cfg: dict) -> list[str]:
 
 
 def _obtener(expediente: dict, ruta: str) -> Any:
+    # E15: nombres / apellidos. Del expediente si los trae; si no, de «nombre» SOLO cuando no es ambiguo.
+    if ruta in ("nombres", "apellidos") and not (isinstance(expediente.get(ruta), str) and expediente[ruta].strip()):
+        partes = M.partir_nombre(expediente.get("nombre"))
+        return None if partes is None else partes[0 if ruta == "nombres" else 1]
     cur: Any = expediente
     for parte in ruta.split("."):
         if not isinstance(cur, dict) or parte not in cur:
@@ -180,6 +184,9 @@ def extraer_campos(expediente: dict, cfg: dict, manuales: Optional[dict[str, str
         v = _obtener(expediente, ruta)
         if v is None or (isinstance(v, str) and not v.strip()):
             faltan.append(logico)
+            if ruta in ("nombres", "apellidos"):
+                motivos[logico] = ("el expediente no separa nombre y apellidos y «nombre» no se puede dividir sin "
+                                   "ambigüedad: lo escribe la persona")
             continue
         texto = ("si" if v else "no") if isinstance(v, bool) else str(v)
         if logico in equiv:

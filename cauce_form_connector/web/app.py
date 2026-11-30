@@ -366,6 +366,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
                 s = ws.browser()
                 publica = modo == "lectura_publica"
                 ws.lectura_publica = publica
+                s.consultas_lectura = set()        # analizar: ninguna consulta POST sale (se anotan para el asistente)
                 try:
                     ws.analysis = ws.worker.run(lambda: (s.open_url(url, guard, solo_lectura=publica), s.inspect())[1])
                 except AccesoRestringido as exc:
@@ -373,6 +374,19 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
                     raise HTTPException(409, str(exc))
                 except Exception as exc:
                     raise HTTPException(502, f"No se pudo abrir la página: {str(exc).splitlines()[0][:200]}")
+                # E15: ventana emergente encima del formulario (informativa se cerrará al preparar; las demás detienen)
+                from .. import etapas as _ET
+                ws.analysis.ventana = ws.worker.run(lambda: _ET.ventana_emergente(s))
+                vn = ws.analysis.ventana
+                if vn:
+                    ws.analysis.warnings.append(
+                        f"Ventana emergente «{vn.get('titulo') or ''}»: " + (
+                            "informativa; Forms la cerrará al preparar (botón «" + (vn.get('boton') or '') + "»)."
+                            if vn.get("tipo") == "informativa" else f"{vn.get('detalle')}; Forms se detendrá y la decide una persona."))
+                if ws.analysis.escrituras_vistas:
+                    ws.analysis.warnings.append(
+                        "La página hace consultas POST al cargar (" + ", ".join(ws.analysis.escrituras_vistas[:4]) + "): sin "
+                        "aprobarlas en el perfil como consultas de lectura, Forms las bloquea.")
                 # destino de envío de cada formulario: restringido (no registrado / robots.txt) → aviso aquí, bloqueo al
                 # aprobar y al preparar
                 from .. import lectura_publica as LP
@@ -604,6 +618,16 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     @app.get("/api/perfiles-formulario/{nombre}")
     def perfil_detalle(nombre: str) -> dict[str, Any]:
         return PF.detalle(ws.settings, nombre)
+
+    @app.get("/api/perfiles-formulario-archivados")
+    def perfiles_archivados() -> list[dict[str, Any]]:
+        return PF.archivados(ws.settings)
+
+    @app.post("/api/perfiles-formulario/{nombre}/archivar")
+    def perfil_archivar(nombre: str) -> dict[str, Any]:
+        r = PF.archivar(ws.settings, nombre)
+        ws.audit.log("perfil_formulario_archivado", codigo=nombre, estado=r["estado_al_archivar"])
+        return r
 
     @app.delete("/api/perfiles-formulario/{nombre}")
     def perfil_eliminar(nombre: str) -> dict[str, Any]:

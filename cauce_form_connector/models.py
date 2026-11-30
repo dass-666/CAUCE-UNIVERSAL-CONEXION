@@ -56,6 +56,13 @@ class FieldDescriptor:
     confirms: str = ""            # key del campo que este campo confirma (email2 -> email)
     blocks_paste: bool = False    # el campo tiene onpaste (solo informativo)
     format_hint: str = ""         # pistas de formato de la página (data-date-format, máscara, ayuda); no entra en la firma
+    # E15: por qué se considera obligatorio aunque la página no use `required` («asterisco», «clase», «aria»,
+    # «validacion» tras un intento). No entra en la firma: los perfiles aprobados no cambian por detectarlo mejor.
+    obligatorio_por: str = ""
+
+    @property
+    def obligatorio(self) -> bool:
+        return self.required or bool(self.obligatorio_por)
 
     @property
     def is_text(self) -> bool:
@@ -119,6 +126,8 @@ class AnalysisResult:
     safety: SafetyReport = field(default_factory=SafetyReport)
     engine: str = "static"         # static | browser
     warnings: list[str] = field(default_factory=list)
+    escrituras_vistas: list[str] = field(default_factory=list)   # E15: rutas POST que la página intentó (sin cuerpo)
+    ventana: Optional[dict] = None                                # E15: ventana emergente encima al analizar
 
     @property
     def all_fields(self) -> list[FieldDescriptor]:
@@ -128,7 +137,8 @@ class AnalysisResult:
         return {
             "source": self.source, "source_label": self.source_label, "engine": self.engine,
             "forms": [f.to_dict() for f in self.forms], "safety": self.safety.to_dict(),
-            "warnings": list(self.warnings),
+            "warnings": list(self.warnings), "escrituras_vistas": list(self.escrituras_vistas),
+            "ventana": self.ventana,
         }
 
 

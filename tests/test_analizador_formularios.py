@@ -277,7 +277,8 @@ def test_expediente_que_no_sigue_el_modelo_de_monitor():
 
 
 def test_expediente_sintetico_tiene_exactamente_el_modelo_de_monitor():
-    assert list(EXP_MONITOR) == list(M.ESQUEMA)
+    # E15: «nombres» y «apellidos» son datos DERIVADOS (de «nombre», solo sin ambigüedad), no columnas de Monitor
+    assert list(EXP_MONITOR) == [k for k in M.ESQUEMA if not M.ESQUEMA[k].get("derivado")]
     assert EXP_MONITOR["id_externo"] is None                          # identificador personal: ni siquiera sintético
 
 

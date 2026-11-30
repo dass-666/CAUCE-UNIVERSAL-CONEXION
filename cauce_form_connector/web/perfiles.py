@@ -90,6 +90,8 @@ def huella_correspondencias(cfg: dict) -> str:
     aprobación». Es deliberado: de esas no consta qué dirección se aprobó."""
     datos: dict[str, Any] = {k: cfg.get(k) or {} for k in ("campos_formulario", "campos_expediente", "equivalencias",
                                                            "formatos_fecha")}
+    if cfg.get("consultas_lectura"):              # E15: aprobar también QUÉ consultas POST se dejan salir
+        datos["consultas_lectura"] = sorted(cfg["consultas_lectura"])
     datos["url"] = url_limpia(cfg.get("url"))
     datos["formulario_id"] = str(cfg.get("formulario_id") or "")
     canon = json.dumps(datos, ensure_ascii=False, sort_keys=True)
@@ -183,6 +185,7 @@ def importar(settings: Any, body: ImportarIn) -> dict:
     solo_borrador, aviso = False, None
     try:
         P.cargar_formulario(tmp)
+        consultas_validas(body.perfil.get("consultas_lectura"))
         UrlPolicy.load(settings.allowed_hosts_file).check(body.perfil["url"], True)   # dominio en la lista
     except P.ConfigInvalida as exc:
         tmp.unlink(missing_ok=True)
@@ -204,6 +207,72 @@ def importar(settings: Any, body: ImportarIn) -> dict:
                                  "aprobarlo de nuevo si cambió).")
     tmp.replace(destino)
     return {**detalle(settings, nombre), "solo_borrador": solo_borrador, "aviso": aviso}
+
+
+def consultas_validas(v: Any) -> list[str]:
+    """E15 · `consultas_lectura` del perfil: rutas POST de SOLO consulta (p. ej. /index.php/booking/get_available_hours)
+    que una persona revisó. Nunca una ruta que parezca de envío o de cambio de datos."""
+    from ..page_inspector import RUTA_DE_ENVIO
+    if v is None:
+        return []
+    if not isinstance(v, list) or len(v) > 10:
+        raise HTTPException(400, "consultas_lectura: una lista de hasta 10 rutas.")
+    for r in v:
+        if not isinstance(r, str) or not r.startswith("/") or len(r) > 200 or any(c in r for c in "?#\n "):
+            raise HTTPException(400, f"consultas_lectura: «{r}» no es una ruta (/…) sin consulta.")
+        if RUTA_DE_ENVIO.search(r):
+            raise HTTPException(400, f"consultas_lectura: «{r}» parece una ruta de envío o de cambio de datos: no se admite.")
+    return v
+
+
+def _carpeta_archivo(settings: Any) -> Path:
+    d = carpeta(settings) / ".archivados"
+    d.mkdir(exist_ok=True)
+    return d
+
+
+def archivar(settings: Any, nombre: str) -> dict:
+    """E15: retira de la lista un perfil (aprobado o no) que ya no se usa, CONSERVANDO su historial: el archivo del
+    perfil, su registro de aprobación y la copia del perfil aprobado (estructura y firma) quedan en `.archivados/` con
+    la fecha. Deja de poder prepararse. Volver a importarlo con el mismo nombre exige aprobarlo de nuevo."""
+    import datetime as _dt
+    import shutil
+    p = _ruta(settings, nombre)
+    try:
+        cfg = P.cargar_formulario(p)
+        perfil, st = cfg["perfil"], estado(cfg, settings)
+    except P.ConfigInvalida:
+        perfil, st = nombre, {"estado": "no_valido", "aprobado_por": None}
+    marca = _dt.datetime.now(_dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    base = _carpeta_archivo(settings) / f"{nombre}__{marca}"
+    shutil.move(str(p), str(base) + ".json")
+    copiados = ["perfil"]
+    if _NOMBRE.match(perfil or ""):
+        apr = _aprobacion_ruta(settings, perfil)
+        if apr.exists():
+            shutil.move(str(apr), str(base) + ".aprobacion.json")     # sin él, nadie hereda la aprobación
+            copiados.append("aprobacion")
+        try:
+            integ = ProfileStore(settings.profiles_dir).path_of(perfil)
+            if integ.exists():
+                shutil.copy2(str(integ), str(base) + ".aprobado.json")  # estructura y firma aprobadas (historial)
+                copiados.append("perfil_aprobado")
+        except (OSError, ValueError):
+            pass
+    (Path(str(base) + ".archivo.json")).write_text(json.dumps(
+        {"archivo": nombre, "perfil": perfil, "archivado_en": marca, "estado_al_archivar": st.get("estado"),
+         "aprobado_por": st.get("aprobado_por"), "conservado": copiados}, ensure_ascii=False, indent=1), "utf-8")
+    return {"archivado": nombre, "estado_al_archivar": st.get("estado"), "conservado": copiados, "marca": marca}
+
+
+def archivados(settings: Any) -> list[dict]:
+    out = []
+    for m in sorted(_carpeta_archivo(settings).glob("*.archivo.json"), reverse=True):
+        try:
+            out.append(json.loads(m.read_text("utf-8")))
+        except (OSError, ValueError):
+            continue
+    return out
 
 
 def eliminar(settings: Any, nombre: str) -> dict:
@@ -329,6 +398,9 @@ def preparar(ws: Any, body: PrepararIn, rellenar) -> dict:
     except UrlNotAllowed as exc:
         raise HTTPException(403, f"URL no autorizada: {exc}")
     s = ws.browser()
+
+    # E15: las consultas de lectura aprobadas (p. ej. horas disponibles) pueden salir; nada más
+    s.consultas_lectura = set(cfg.get("consultas_lectura") or [])
 
     def abrir():
         s.open_url(url, policy.guard(body.autorizado))

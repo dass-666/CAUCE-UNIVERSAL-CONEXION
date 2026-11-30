@@ -410,8 +410,24 @@ async function cargarPerfilesFormulario() {
     ${lista.map((p) => `<tr><td><input type="radio" name="perfil-elegido" value="${esc(p.archivo)}" ${p.archivo === perfilSel.archivo ? "checked" : ""} ${p.estado === "no_valido" ? "disabled" : ""}></td>
       <td>${esc(p.nombre || p.perfil || p.archivo)}</td><td>${esc(p.url)}</td><td>${p.campos}</td>
       <td class="estado ${p.estado === "aprobado" ? "confirmada" : "incierta"}">${esc(TXT_PERFIL[p.estado] || p.estado)}</td>
-      <td>${borrable(p) ? `<button class="pf-eliminar" data-archivo="${esc(p.archivo)}" title="Elimina este borrador (no aprobado)">Eliminar borrador</button>` : ""}</td></tr>`).join("")}</tbody></table>`;
+      <td>${borrable(p) ? `<button class="pf-eliminar" data-archivo="${esc(p.archivo)}" title="Elimina este borrador (no aprobado)">Eliminar borrador</button>` : `<button class="pf-archivar" data-archivo="${esc(p.archivo)}" title="Lo retira de la lista conservando su historial (aprobación y estructura)">Archivar</button>`}</td></tr>`).join("")}</tbody></table>`;
   document.querySelectorAll('input[name="perfil-elegido"]').forEach((r) => r.addEventListener("change", () => abrirPerfil(r.value)));
+  // E15: archivar un perfil aprobado que ya no se usa (dos pulsaciones); su historial queda en «Archivados»
+  document.querySelectorAll("button.pf-archivar").forEach((b) => b.addEventListener("click", async () => {
+    const archivo = b.dataset.archivo;
+    if (b.dataset.confirmar !== "1") {
+      b.dataset.confirmar = "1"; b.textContent = "Pulse otra vez para archivar";
+      setTimeout(() => { if (b.isConnected) { b.dataset.confirmar = ""; b.textContent = "Archivar"; } }, 5000);
+      return;
+    }
+    try {
+      const r = await api("/api/perfiles-formulario/" + encodeURIComponent(archivo) + "/archivar", { method: "POST" });
+      if (perfilSel.archivo === archivo) { perfilSel.archivo = null; perfilSel.detalle = null; $("#perfil-detalle").hidden = true; }
+      msg($("#perfil-p-msg"), `Perfil «${archivo}» archivado (${r.estado_al_archivar}); se conserva: ${r.conservado.join(", ")}.`, "ok");
+    } catch (e) { msg($("#perfil-p-msg"), e.message, "error"); }
+    cargarPerfilesFormulario();
+  }));
+  pintarArchivados();
   document.querySelectorAll("button.pf-eliminar").forEach((b) => b.addEventListener("click", async () => {
     const archivo = b.dataset.archivo;
     if (b.dataset.confirmar !== "1") {        // dos pulsaciones, sin ventana nativa
@@ -442,6 +458,16 @@ function pintarPerfil(d) {
       <td>${c.equivalencia ? "tabla de equivalencias " : ""}${c.formato_fecha ? "fecha " + esc(c.formato_fecha) + " " : ""}${c.pendiente ? '<span class="aviso">por revisar</span>' : ""}</td>
       <td><input type="checkbox" class="pf-quitar"></td></tr>`).join("")}</tbody></table>
     ${d.pendientes_revision.length ? `<p class="ayuda">Sin correspondencia todavía: ${d.pendientes_revision.map((x) => esc(x.nombre_logico || x.clave || "")).join(", ")}</p>` : ""}`;
+}
+
+async function pintarArchivados() {
+  let l = [];
+  try { l = await api("/api/perfiles-formulario-archivados"); } catch (_) { return; }
+  const el = $("#perfiles-archivados");
+  if (!el) return;
+  el.innerHTML = l.length ? `<details><summary>Archivados (${l.length})</summary><table><thead><tr><th>Perfil</th><th>Archivado</th><th>Estado al archivar</th><th>Aprobado por</th><th>Conservado</th></tr></thead><tbody>`
+    + l.map((x) => `<tr><td>${esc(x.archivo)}</td><td>${esc(x.archivado_en)}</td><td>${esc(TXT_PERFIL[x.estado_al_archivar] || x.estado_al_archivar || "")}</td><td>${esc(x.aprobado_por || "—")}</td><td>${esc((x.conservado || []).join(", "))}</td></tr>`).join("")
+    + "</tbody></table></details>" : "";
 }
 
 async function abrirPerfil(archivo) {
@@ -540,21 +566,38 @@ function asistentePerfil() {
       .replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "") || "campo";
     return (/^[a-z]/.test(base) ? base : "c_" + base).slice(0, 40);
   };
-  const sugerir = (f) => {
-    const t = [f.name, f.id, f.label, f.autocomplete, f.type].join(" ").toLowerCase();
-    const reglas = [["correo", /mail|correo/], ["telefono", /tel|phone|celular/], ["fecha_nacimiento", /nacim|birth/],
-      ["id_registro_previo", /expediente|registro|folio_previo/], ["nombre", /nombre|name/], ["tipo_tramite", /tipo|tramite/],
+  // E15: obligatorio también por asterisco, ARIA, clase o validación de la página
+  const obligatorio = (f) => !!(f.required || f.obligatorio_por);
+  const POR = { aria: "aria-required", clase: "clase «required»", asterisco: "asterisco en el rótulo", validacion: "lo exige la página al validar" };
+  const sugerir = (f, todos) => {
+    const t = [f.name, f.id, f.label, f.autocomplete, f.type].join(" ").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+    // E15: nombre y apellidos separados (si el formulario tiene un campo de apellido)
+    const esApellido = (x) => /apellido|last.?name|surname|family.?name|family-name/.test([x.name, x.id, x.label, x.autocomplete].join(" ").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, ""));
+    const hayApellido = (todos || []).some(esApellido);
+    const reglas = [["correo", /mail|correo/], ["telefono", /tel|phone|celular|movil/], ["fecha_nacimiento", /nacim|birth/],
+      ["id_registro_previo", /expediente|registro|folio_previo/],
+      ["apellidos", /apellido|last.?name|surname|family.?name/],
+      [hayApellido ? "nombres" : "nombre", /nombre|name|given/], ["tipo_tramite", /tipo|tramite/],
       ["sucursal", /sucursal|oficina/], ["region", /region|estado/]];
     const r = reglas.find(([, re]) => re.test(t));
-    return r && esquema.datos.some((d) => d.ruta === r[0]) ? r[0] : (f.required ? "" : "@vacio");
+    return r && esquema.datos.some((d) => d.ruta === r[0]) ? r[0] : (obligatorio(f) ? "" : "@vacio");
   };
   // E15: se puede elegir CUALQUIER formulario detectado (los ocultos, marcados); cada propuesta dice por qué
   let analisis = null, formElegido = null;
   const RELLENABLE = (f) => !["hidden", "submit", "button", "reset", "image", "file", "password"].includes(f.type);
   const motivoDe = (f, ruta) => ruta && ruta !== "@vacio"
     ? { clase: "con", texto: `propuesto: su rótulo o nombre se parece a «${ruta}»` }
-    : f.required ? { clase: "falta", texto: "sin equivalencia en Monitor y OBLIGATORIO: elija un dato o «@manual» (lo escribe la persona)" }
+    : obligatorio(f) ? { clase: "falta", texto: "sin equivalencia en Monitor y OBLIGATORIO" + (f.obligatorio_por ? ` (${POR[f.obligatorio_por] || f.obligatorio_por})` : "") + ": elija un dato o «@manual» (lo escribe la persona)" }
       : { clase: "opcional", texto: "sin equivalencia en Monitor; es opcional y se deja vacío («@vacio»)" };
+  // E15: consultas POST que la página hizo al cargar (p. ej. horas disponibles). Sin aprobarlas, Forms las bloquea.
+  const ENVIO = /(register|regist|submit|confirm|save|create|insert|update|delete|cancel|enviar|guardar|reserv|crear|borrar|eliminar|pagar|pay|checkout|login|signin)/i;
+  const consultasHtml = () => {
+    const rutas = (analisis && analisis.escrituras_vistas) || [];
+    if (!rutas.length) return "";
+    return `<div id="ap-consultas"><h3>Consultas de la página</h3><p class="ayuda">Al cargar, la página pidió estos datos con POST. Marque solo las que <b>consultan</b> (p. ej. horas disponibles): con el perfil aprobado podrán salir; el envío final nunca.</p>`
+      + rutas.map((r, i) => ENVIO.test(r) ? `<div class="ayuda">${esc(r)} · parece un envío: no se ofrece</div>`
+        : `<label><input type="checkbox" data-consulta="${esc(r)}"> ${esc(r)}</label>`).join("<br>") + "</div>";
+  };
   const pintarFormulario = (idx) => {
     const form = analisis.forms[idx] || { fields: [] };
     formElegido = form;
@@ -564,7 +607,7 @@ function asistentePerfil() {
     const opciones = (sel) => ['<option value="">— elija —</option>'].concat(
       esquema.datos.map((d) => `<option value="${esc(d.ruta)}"${d.ruta === sel ? " selected" : ""}>${esc(d.ruta)} · ${esc(d.descripcion)}</option>`),
       esquema.especiales.map((d) => `<option value="${esc(d.ruta)}"${d.ruta === sel ? " selected" : ""}>${esc(d.ruta)} · ${esc(d.descripcion)}</option>`)).join("");
-    const props = campos.map((f) => sugerir(f));
+    const props = campos.map((f) => sugerir(f, campos));
     const mot = campos.map((f, i) => motivoDe(f, props[i]));
     const n = { con: mot.filter((m) => m.clase === "con").length, opcional: mot.filter((m) => m.clase === "opcional").length,
       falta: mot.filter((m) => m.clase === "falta").length };
@@ -576,7 +619,8 @@ function asistentePerfil() {
       + `<h3>2 · Revise qué dato va en cada campo</h3><p class="ayuda" id="ap-resumen">${esc(resumen)}</p>`
       + (campos.length ? `<table><thead><tr><th>Campo del formulario</th><th>Tipo</th><th>Obligatorio</th><th>Dato de Monitor</th><th>Por qué</th></tr></thead><tbody>` +
         campos.map((f, i) => `<tr data-motivo="${mot[i].clase}"><td><b>${esc(f.label || f.name || f.key)}</b><br><span class="ayuda">${esc(f.key)}</span></td><td>${esc(f.type)}</td>
-          <td>${f.required ? "sí" : "no"}</td><td><select data-ap="${i}">${opciones(props[i])}</select></td><td class="ayuda">${esc(mot[i].texto)}</td></tr>`).join("") + "</tbody></table>" : "");
+          <td>${obligatorio(f) ? "sí" + (f.obligatorio_por ? ` <span class="ayuda">(${esc(POR[f.obligatorio_por] || f.obligatorio_por)})</span>` : "") : "no"}</td><td><select data-ap="${i}">${opciones(props[i])}</select></td><td class="ayuda">${esc(mot[i].texto)}</td></tr>`).join("") + "</tbody></table>" : "")
+      + consultasHtml();
     $("#ap-acciones").hidden = !campos.length; $("#ap-aprobar").disabled = true; guardado = null;
     $("#ap-aprobar").title = form.destino_restringido ? "Destino de envío restringido: no se puede aprobar" : "";
   };
@@ -609,7 +653,7 @@ function asistentePerfil() {
     for (const s of document.querySelectorAll("#ap-campos select[data-ap]")) {
       const f = campos[+s.dataset.ap];
       if (!s.value) return msg(`Elija un dato para «${f.label || f.name || f.key}» (o «@vacio» si es opcional).`, true);
-      if (s.value === "@vacio" && f.required) return msg(`«${f.label || f.name}» es obligatorio: no puede quedar vacío.`, true);
+      if (s.value === "@vacio" && obligatorio(f)) return msg(`«${f.label || f.name}» es obligatorio: no puede quedar vacío.`, true);
       cf[f._logico] = f.key; ce[f._logico] = s.value;
       // Un código de Monitor (p. ej. el tipo de trámite) necesita su tabla de equivalencias con las opciones de la
       // página. Se propone emparejando por texto; un código sin opción equivalente no viaja (lo completa la persona).
@@ -630,6 +674,7 @@ function asistentePerfil() {
     }
     const perfil = { version: 1, formulario_id: "frm_" + nombre, perfil: nombre, nombre: nombre.replace(/_/g, " "),
       url: $("#ap-url").value.trim(), campos_formulario: cf, campos_expediente: ce, equivalencias: eq,
+      consultas_lectura: [...document.querySelectorAll("#ap-consultas input[data-consulta]:checked")].map((x) => x.dataset.consulta),
       _borrador: { estado: "pendiente_revision", formulario: formElegido ? formElegido.key : null,
         destino_envio: formElegido ? formElegido.action_url || null : null,
         destino_restringido: formElegido ? formElegido.destino_restringido || null : null } };
