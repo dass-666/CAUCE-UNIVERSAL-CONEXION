@@ -295,3 +295,27 @@ def test_e14_perfil_de_varias_etapas_con_campo_vacio_tardio_se_recorre_y_envia_u
     r = httpx.post(base + "/api/submit", json={"phrase": "ENVIAR"}, timeout=T)
     assert r.status_code == 200 and r.json()["operacion"]["estado"] == "confirmada", r.text
     assert portal.portal.estadisticas()["recibidos"] == 1
+
+
+def test_e15_esquema_para_el_asistente_y_flujo_analizar_guardar_aprobar(puesto, portal):
+    """E15: el asistente usa analizar → importar → aprobar (las API de siempre) y la lista de datos de Monitor."""
+    ws, base = puesto
+    d = httpx.get(base + "/api/esquema-monitor", timeout=T).json()
+    rutas = {x["ruta"] for x in d["datos"]} | {x["ruta"] for x in d["especiales"]}
+    assert {"nombre", "correo", "telefono", "@vacio", "@manual"} <= rutas
+    r = httpx.post(base + "/api/analyze", json={"mode": "url", "url": portal.url + "/tramite"}, timeout=T)
+    assert r.status_code == 200, r.text
+    campos = [f for fm in r.json()["analysis"]["forms"] for f in fm["fields"] if f["type"] not in ("hidden", "submit")]
+    keys = {f["name"]: f["key"] for f in campos}
+    assert {"expediente", "nombre", "correo", "telefono", "tipo"} <= set(keys)
+    mapa = {"expediente": "id_registro_previo", "nombre": "nombre", "correo": "correo", "telefono": "telefono", "tipo": "tipo_tramite"}
+    perfil = {"version": 1, "formulario_id": "frm_asistente", "perfil": "asistente", "nombre": "asistente", "url": portal.url + "/tramite",
+              "campos_formulario": {k: keys[k] for k in mapa}, "campos_expediente": dict(mapa),
+              "equivalencias": {"tipo": {"campo_monitor": "tipo_tramite", "valores": {"alta": "alta"}}},
+              "_borrador": {"estado": "pendiente_revision"}}
+    tipo = next(x for x in d["datos"] if x["ruta"] == "tipo_tramite")
+    assert tipo["tipo"] == "codigo" and "alta" in tipo["codigos"]          # el asistente arma la tabla con esto
+    r = httpx.post(base + "/api/perfiles-formulario/importar", json={"perfil": perfil}, timeout=T)
+    assert r.status_code == 200, r.text
+    r = httpx.post(base + "/api/perfiles-formulario/asistente/aprobar", json={"aprobado_por": "rev_lab", "confirmar": "asistente"}, timeout=T)
+    assert r.status_code == 200 and r.json()["estado"] == "aprobado", r.text

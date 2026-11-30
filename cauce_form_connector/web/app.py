@@ -536,6 +536,17 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         return ws.auto.publico()
 
     # ------------------------------------------------------- perfiles de formulario (E12)
+    @app.get("/api/esquema-monitor")
+    def esquema_monitor() -> dict[str, Any]:
+        """E15 · Para el asistente de perfiles: qué datos de Monitor se pueden asignar a un campo (sin valores)."""
+        from .. import esquema_monitor as EM
+        from .. import puente_monitor as PM
+        return {"datos": [{"ruta": k, "descripcion": v.get("descripcion", ""), "tipo": v.get("tipo"),
+                           "codigos": list(v.get("codigos") or [])}
+                          for k, v in sorted(EM.ESQUEMA.items())],
+                "especiales": [{"ruta": PM.MANUAL, "descripcion": "lo escribe la persona en la ventana"},
+                               {"ruta": PM.VACIO, "descripcion": "revisado: se deja vacío (solo campos opcionales)"}]}
+
     @app.get("/api/perfiles-formulario")
     def perfiles_formulario() -> list[dict[str, Any]]:
         return PF.listar(ws.settings)

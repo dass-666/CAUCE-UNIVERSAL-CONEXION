@@ -100,6 +100,27 @@
   </section>
 
   <!-- Perfiles de formulario y expediente de Monitor (E12) -->
+  <section id="asistente-perfil">
+    <h2><span class="num">★</span> Asistente: nuevo perfil de formulario</h2>
+    <p class="ayuda">Cuatro pasos y sin archivos: 1) la dirección de un formulario autorizado, 2) Forms lo analiza y propone
+      qué dato de Monitor va en cada campo, 3) usted revisa y guarda, 4) aprueba. Solo se analizan direcciones locales o de
+      la lista de dominios autorizados; nada se rellena ni se envía en este asistente.</p>
+    <div class="linea">
+      <input id="ap-url" placeholder="http://127.0.0.1:9370/tramite" autocomplete="off" size="40">
+      <input id="ap-nombre" placeholder="nombre_del_perfil" autocomplete="off" pattern="[a-z][a-z0-9_]{0,39}">
+      <label><input type="checkbox" id="ap-autorizado"> sitio externo con autorización escrita</label>
+      <button id="ap-analizar">1 · Analizar</button>
+    </div>
+    <div id="ap-msg" class="msg" role="status"></div>
+    <div id="ap-campos"></div>
+    <div id="ap-acciones" class="linea" hidden>
+      <label><input type="checkbox" id="ap-reemplazar"> reemplazar si ya existe</label>
+      <button id="ap-guardar">3 · Guardar perfil</button>
+      <input id="ap-revisor" placeholder="Quién revisó (rev_…)" autocomplete="off">
+      <button id="ap-aprobar" class="peligro" disabled>4 · Aprobar</button>
+    </div>
+  </section>
+
   <section id="paso-perfil">
     <h2><span class="num">P</span> Expediente con un perfil de formulario aprobado</h2>
     <p class="ayuda">Camino corto para formularios ya revisados: elija el perfil, cargue el expediente (JSON de Monitor) y

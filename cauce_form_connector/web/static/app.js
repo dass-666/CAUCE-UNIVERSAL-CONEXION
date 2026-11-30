@@ -490,8 +490,102 @@ $("#btn-preparar").addEventListener("click", async () => {
   renderMapping();
   loadProfiles();
   cargarPerfilesFormulario();
+  asistentePerfil();
   refrescarEstado(); refrescarOperaciones(); cargarModalidad(); refrescarTrabajo();
   setInterval(refrescarTrabajo, 2000);
   setInterval(refrescarEstado, 3000);
   setInterval(refrescarOperaciones, 10000);
 })();
+
+
+// ---------------------------------------------------------------- E15 · asistente de perfiles (sin archivos)
+// Reutiliza las API que ya existían: analizar, importar y aprobar. Lo único nuevo es la lista de datos de Monitor.
+function asistentePerfil() {
+  let esquema = null, campos = [], guardado = null;
+  const msg = (t, error) => { $("#ap-msg").textContent = t; $("#ap-msg").className = "msg" + (error ? " error" : ""); };
+  const logico = (f) => {
+    const base = String(f.name || f.id || f.label || f.key).toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "")
+      .replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "") || "campo";
+    return (/^[a-z]/.test(base) ? base : "c_" + base).slice(0, 40);
+  };
+  const sugerir = (f) => {
+    const t = [f.name, f.id, f.label, f.autocomplete, f.type].join(" ").toLowerCase();
+    const reglas = [["correo", /mail|correo/], ["telefono", /tel|phone|celular/], ["fecha_nacimiento", /nacim|birth/],
+      ["id_registro_previo", /expediente|registro|folio_previo/], ["nombre", /nombre|name/], ["tipo_tramite", /tipo|tramite/],
+      ["sucursal", /sucursal|oficina/], ["region", /region|estado/]];
+    const r = reglas.find(([, re]) => re.test(t));
+    return r && esquema.datos.some((d) => d.ruta === r[0]) ? r[0] : (f.required ? "" : "@vacio");
+  };
+  $("#ap-analizar").addEventListener("click", async () => {
+    const url = $("#ap-url").value.trim(), nombre = $("#ap-nombre").value.trim();
+    if (!/^[a-z][a-z0-9_]{0,39}$/.test(nombre)) return msg("El nombre del perfil: minúsculas, dígitos y guion bajo (empieza por letra).", true);
+    if (!url) return msg("Escriba la dirección del formulario.", true);
+    msg("Analizando el formulario (se abre sin rellenar nada)…");
+    try {
+      esquema = esquema || await api("/api/esquema-monitor");
+      const r = await api("/api/analyze", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode: "url", url, authorized: $("#ap-autorizado").checked }) });
+      const a = r.analysis;
+      if (a.safety && a.safety.blocked) return msg("La página exige intervención humana (CAPTCHA o similar): no se puede automatizar.", true);
+      const form = (a.forms || []).find((f) => (f.fields || []).length) || { fields: [] };
+      campos = form.fields.filter((f) => !["hidden", "submit", "button", "reset", "image", "file", "password"].includes(f.type));
+      const usados = new Set();
+      campos.forEach((f) => { let l = logico(f); while (usados.has(l)) l = (l + "_2").slice(0, 40); usados.add(l); f._logico = l; });
+      const opciones = (sel) => ['<option value="">— elija —</option>'].concat(
+        esquema.datos.map((d) => `<option value="${esc(d.ruta)}"${d.ruta === sel ? " selected" : ""}>${esc(d.ruta)} · ${esc(d.descripcion)}</option>`),
+        esquema.especiales.map((d) => `<option value="${esc(d.ruta)}"${d.ruta === sel ? " selected" : ""}>${esc(d.ruta)} · ${esc(d.descripcion)}</option>`)).join("");
+      $("#ap-campos").innerHTML = campos.length ? `<h3>2 · Revise qué dato va en cada campo</h3><table><thead><tr><th>Campo del formulario</th><th>Tipo</th><th>Obligatorio</th><th>Dato de Monitor</th></tr></thead><tbody>` +
+        campos.map((f, i) => `<tr><td><b>${esc(f.label || f.name || f.key)}</b><br><span class="ayuda">${esc(f.key)}</span></td><td>${esc(f.type)}</td>
+          <td>${f.required ? "sí" : "no"}</td><td><select data-ap="${i}">${opciones(sugerir(f))}</select></td></tr>`).join("") + "</tbody></table>"
+        : '<p class="ayuda">No se encontraron campos rellenables en esa página.</p>';
+      $("#ap-acciones").hidden = !campos.length; $("#ap-aprobar").disabled = true; guardado = null;
+      msg(campos.length ? `${campos.length} campo(s) detectados en ${a.source_label}. Revise las sugerencias: ningún campo obligatorio puede quedar sin dato.` : "Sin campos.");
+    } catch (e) { msg(e.message, true); }
+  });
+  $("#ap-guardar").addEventListener("click", async () => {
+    const nombre = $("#ap-nombre").value.trim(), cf = {}, ce = {}, eq = {}, notas = [];
+    for (const s of document.querySelectorAll("#ap-campos select[data-ap]")) {
+      const f = campos[+s.dataset.ap];
+      if (!s.value) return msg(`Elija un dato para «${f.label || f.name || f.key}» (o «@vacio» si es opcional).`, true);
+      if (s.value === "@vacio" && f.required) return msg(`«${f.label || f.name}» es obligatorio: no puede quedar vacío.`, true);
+      cf[f._logico] = f.key; ce[f._logico] = s.value;
+      // Un código de Monitor (p. ej. el tipo de trámite) necesita su tabla de equivalencias con las opciones de la
+      // página. Se propone emparejando por texto; un código sin opción equivalente no viaja (lo completa la persona).
+      const d = esquema.datos.find((x) => x.ruta === s.value);
+      if (d && d.tipo === "codigo") {
+        const ops = (f.options || []).filter((o) => o.value);
+        const norm = (x) => String(x || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
+        const valores = {};
+        for (const c of d.codigos) {
+          const o = ops.find((o) => norm(o.value) === norm(c) || norm(o.text || o.label) === norm(c))
+            || ops.find((o) => norm(o.text || o.label).startsWith(norm(c)) || norm(c).startsWith(norm(o.value)));
+          if (o) valores[c] = o.value;
+        }
+        if (!Object.keys(valores).length) return msg(`«${f.label || f.name}»: ninguna opción de la página corresponde a los códigos de Monitor. Elija otro dato.`, true);
+        eq[f._logico] = { campo_monitor: s.value, valores };
+        notas.push(`${f.label || f.name}: ${Object.entries(valores).map(([k, v]) => k + "→" + v).join(", ")}`);
+      }
+    }
+    const perfil = { version: 1, formulario_id: "frm_" + nombre, perfil: nombre, nombre: nombre.replace(/_/g, " "),
+      url: $("#ap-url").value.trim(), campos_formulario: cf, campos_expediente: ce, equivalencias: eq,
+      _borrador: { estado: "pendiente_revision" } };
+    try {
+      await api("/api/perfiles-formulario/importar", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ perfil, reemplazar: $("#ap-reemplazar").checked }) });
+      guardado = nombre; $("#ap-aprobar").disabled = false;
+      msg(`Perfil «${nombre}» guardado (pendiente de aprobación).` + (notas.length ? ` Equivalencias propuestas: ${notas.join(" · ")}.` : "") +
+        " Paso 4: escriba quién lo revisó y apruébelo.");
+      cargarPerfilesFormulario();
+    } catch (e) { msg(e.message, true); }
+  });
+  $("#ap-aprobar").addEventListener("click", async () => {
+    if (!guardado) return;
+    try {
+      const r = await api(`/api/perfiles-formulario/${guardado}/aprobar`, { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ aprobado_por: $("#ap-revisor").value.trim(), confirmar: guardado, autorizado: $("#ap-autorizado").checked }) });
+      msg(`Perfil «${guardado}» ${r.estado === "aprobado" ? "APROBADO: ya se puede usar desde Monitor" : r.estado}.`);
+      $("#ap-aprobar").disabled = r.estado === "aprobado";
+      cargarPerfilesFormulario();
+    } catch (e) { msg(e.message, true); }
+  });
+}
