@@ -8,7 +8,8 @@ Dos credenciales distintas, con alcances distintos:
   los valores y a la auditoría.
 - **Secreto de Monitor** (`X-Cauce-Monitor`): opcional. Se define con `CAUCE_MONITOR_SECRETO` (texto) o
   `CAUCE_MONITOR_SECRETO_FILE` (archivo). Autoriza SOLO las rutas que usa Monitor (`RUTAS_MONITOR`); nunca aprobar,
-  importar, enviar ni cambiar de modalidad. Con el secreto definido esas rutas exigen una de las dos credenciales; sin
+  importar ni cambiar de modalidad. Enviar, solo el expediente preparado y con la frase ENVIAR que la persona escribe en
+  Monitor (E15, `/api/expediente/enviar`). Con el secreto definido esas rutas exigen una de las dos credenciales; sin
   él siguen abiertas como en E13 (compatibilidad con un Monitor que aún no lo envía).
 
 El secreto se lee una vez y se RETIRA del entorno (los procesos hijos, Playwright y Chromium no lo heredan). No está en
@@ -31,6 +32,7 @@ CABECERA_RETO, CABECERA_PRUEBA = "x-cauce-reto", "X-Cauce-Prueba"
 _RETO = re.compile(r"^[A-Za-z0-9_-]{16,128}$")
 _PERFIL = re.compile(r"^/api/perfiles-formulario/[^/]+$")
 PREPARAR = "/api/expediente/preparar"
+ENVIAR_EXPEDIENTE = "/api/expediente/enviar"   # E15: la confirmación supervisada que la persona escribe en Monitor
 
 _lock = threading.Lock()
 _secreto: Optional[bytes] = None
@@ -74,7 +76,7 @@ def _igual(dado: Optional[str], esperado: bytes) -> bool:
 def ruta_de_monitor(metodo: str, ruta: str) -> bool:
     """Las únicas rutas para las que vale el secreto de Monitor."""
     if metodo == "POST":
-        return ruta == PREPARAR
+        return ruta in (PREPARAR, ENVIAR_EXPEDIENTE)
     if metodo == "GET":
         return ruta in ("/api/perfiles-formulario", "/api/modalidad", "/api/operaciones") or bool(_PERFIL.match(ruta))
     return False

@@ -144,6 +144,11 @@ def test_secreto_de_monitor_solo_abre_sus_rutas(api, sin_testigo, tmp_path, arch
         assert httpx.post(base + "/api/expediente/preparar", json=cuerpo, headers={"X-Cauce-Monitor": "malo"}).status_code == 403
         assert httpx.post(base + "/api/expediente/preparar", json=cuerpo, headers=m).status_code == 404
         assert httpx.post(base + "/api/expediente/preparar", json=cuerpo, headers=s).status_code == 404
+        # E15: confirmar desde la Cola de Monitor, solo el expediente preparado (aquí no hay ninguno: 409, nunca envía)
+        env = {"referencia": "EXP-0001", "frase": "ENVIAR"}
+        assert httpx.post(base + "/api/expediente/enviar", json=env).status_code == 401
+        assert httpx.post(base + "/api/expediente/enviar", json=env, headers={"X-Cauce-Monitor": "malo"}).status_code == 403
+        assert httpx.post(base + "/api/expediente/enviar", json=env, headers=m).status_code == 409
         # el secreto de Monitor NO autoriza nada más
         for ruta, cuerpo in CAMBIAN_ESTADO:
             assert httpx.post(base + ruta, json=cuerpo, headers=m).status_code == 403, ruta

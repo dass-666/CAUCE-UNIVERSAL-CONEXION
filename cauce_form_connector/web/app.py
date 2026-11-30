@@ -70,6 +70,11 @@ class SubmitIn(BaseModel):
     phrase: str
 
 
+class EnviarExpedienteIn(BaseModel):
+    referencia: str
+    frase: str
+
+
 class ModalidadIn(BaseModel):
     modalidad: str                  # manual | supervisada | automatica
 
@@ -466,6 +471,22 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
 
     @app.post("/api/submit")
     def submit(body: SubmitIn) -> dict[str, Any]:
+        return _enviar(body.phrase)
+
+    @app.post("/api/expediente/enviar")
+    def expediente_enviar(body: EnviarExpedienteIn) -> dict[str, Any]:
+        """E15 · Confirmación supervisada desde la Cola de Monitor. La persona escribe ENVIAR en Monitor (sesión de
+        Monitor con acceso a ese expediente); aquí solo se acepta si el expediente preparado y rellenado es EXACTAMENTE
+        el de esa referencia. Mismas protecciones que «Confirmo el envío»: aprobación de un solo uso, relleno sin
+        diferencias, registro antes de pulsar y acuse verificado. Nunca en modalidad automática ni manual."""
+        prep = ws.expediente_actual or {}
+        if not prep or not body.referencia or prep.get("referencia") != body.referencia:
+            raise HTTPException(409, "El expediente preparado en Forms no es ese: prepárelo de nuevo antes de confirmar.")
+        r = _enviar(body.frase)
+        ws.audit.log("envio_confirmado_desde_monitor", codigo=prep.get("perfil"))
+        return r
+
+    def _enviar(phrase: str) -> dict[str, Any]:
         if ws.session is None or not ws.session.loaded:
             raise HTTPException(400, "No hay página cargada.")
         # El candado hace que un doble clic espere y luego encuentre la aprobación ya consumida (403).
@@ -482,7 +503,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
                 raise HTTPException(403, "No hay un relleno revisado pendiente de envío (aprobación de un solo uso).")
             huella = ws.registro.huella(ws.rows[ws.fila_rellenada])
             prep = ws.expediente_actual or {}
-            return ws.worker.run(enviar_protegido, ws.session, body.phrase, ws.registro, huella, ws.audit, ws.diag,
+            return ws.worker.run(enviar_protegido, ws.session, phrase, ws.registro, huella, ws.audit, ws.diag,
                                  destino=ws.destino_rellenado, destino_v1=ws.destino_v1_rellenado,
                                  referencia=prep.get("referencia") or MOD._referencia(ws.rows[ws.fila_rellenada]),
                                  perfil=prep.get("perfil"))
