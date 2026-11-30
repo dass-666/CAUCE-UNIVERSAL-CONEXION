@@ -51,6 +51,7 @@ class PrepararIn(BaseModel):
     autorizado: bool = False
     delay_ms: Optional[int] = None
     por_etapas: bool = False               # E14: recorrer el formulario etapa a etapa («Siguiente» no es un envío)
+    solo_verificar: bool = False           # E15: rellenar y verificar SIN dejar nada armado para enviar (Ventanilla)
 
 
 def carpeta(settings: Any) -> Path:
@@ -348,8 +349,16 @@ def preparar(ws: Any, body: PrepararIn, rellenar) -> dict:
     ref = next((str(v) for l, v in valores.items() if es_campo_referencia(cfg["campos_formulario"][l]) or
                 es_campo_referencia(l)), None)
     ws.expediente_actual = {"perfil": cfg["perfil"], "referencia": ref, "faltan": faltan}
+    if body.solo_verificar:
+        # E15 · Ventanilla: Forms comprueba con la página real que los datos del expediente encajan en sus campos; el
+        # envío lo hace después Monitor con su propio flujo (día elegido y confirmado por el operador). Aquí no queda
+        # NINGUNA aprobación de envío: ni ENVIAR, ni la Cola, ni la automática pueden enviar este relleno.
+        s.submit_armed = False
+        ws.fila_rellenada = None
+        ws.expediente_actual = dict(ws.expediente_actual, solo_verificacion=True)
     out = {"report": rep, "faltan": faltan, "avisos": avisos, "perfil": cfg["perfil"], "estructura": est,
-           "envio_permitido": bool(rep["ok"]) and not faltan}
+           "envio_permitido": bool(rep["ok"]) and not faltan and not body.solo_verificar,
+           "solo_verificacion": bool(body.solo_verificar), "verificado_sin_diferencias": bool(rep["ok"])}
     if getattr(ws, "ultimas_etapas", None):
         from ..etapas import publico
         out["etapas"] = publico(ws.ultimas_etapas)
