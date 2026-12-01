@@ -40,8 +40,8 @@ from typing import Any, Optional
 from urllib.parse import urlencode, urljoin, urlsplit
 
 CLAVES = {"url", "parametro", "con", "dato", "campo_dato", "campo_id", "campo_alta", "prefijo_folio", "comparar"}
-_COMPARAR = {"nombres", "apellidos", "telefono", "servicio", "cita"}
-_CITA = {"campo", "zona_campo", "pagina_fecha", "pagina_hora", "pagina_zona"}
+_COMPARAR = {"nombres", "apellidos", "telefono", "servicio", "cita", "personas"}
+_CITA = {"campo", "campo_fecha", "campo_hora", "zona_campo", "pagina_fecha", "pagina_hora", "pagina_zona"}
 _RUTA = re.compile(r"^/[A-Za-z0-9_./-]{1,200}$")
 _NOMBRE = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
 
@@ -62,12 +62,17 @@ def validar(v: Any) -> Optional[dict]:
     if comp is not None:
         if not isinstance(comp, dict) or set(comp) - _COMPARAR:
             raise VerificacionInvalida("verificacion.comparar: claves nombres, apellidos, telefono, servicio, cita")
-        ok = all(isinstance(comp.get(k, ""), str) and len(comp.get(k, "")) <= 200 for k in ("nombres", "apellidos", "telefono"))
+        ok = all(isinstance(comp.get(k, ""), str) and len(comp.get(k, "")) <= 200 for k in ("nombres", "apellidos", "telefono", "personas"))
         sv, ct = comp.get("servicio"), comp.get("cita")
         ok = ok and (sv is None or (isinstance(sv, dict) and set(sv) <= {"campo", "pagina"} and all(isinstance(x, str) and 0 < len(x) <= 200 for x in sv.values()) and "campo" in sv and "pagina" in sv))
-        ok = ok and (ct is None or (isinstance(ct, dict) and set(ct) <= _CITA and "campo" in ct and "pagina_fecha" in ct and "pagina_hora" in ct and all(isinstance(x, str) and 0 < len(x) <= 200 for x in ct.values())))
+        # E16: inicio en UN campo («campo») o fecha y hora en campos SEPARADOS («campo_fecha» + «campo_hora»); lo pedido se
+        # lee de la página («pagina_fecha»/«pagina_hora») o del contexto de la reservación del perfil
+        ok = ok and (ct is None or (isinstance(ct, dict) and set(ct) <= _CITA
+                                    and (("campo" in ct) != ("campo_fecha" in ct and "campo_hora" in ct))
+                                    and not (("campo_fecha" in ct) ^ ("campo_hora" in ct))
+                                    and all(isinstance(x, str) and 0 < len(x) <= 200 for x in ct.values())))
         if not ok:
-            raise VerificacionInvalida("verificacion.comparar: definición no válida (textos de hasta 200 caracteres; servicio {campo, pagina}; cita {campo, pagina_fecha, pagina_hora, zona_campo?, pagina_zona?})")
+            raise VerificacionInvalida("verificacion.comparar: definición no válida (textos de hasta 200 caracteres; servicio {campo, pagina}; cita {campo | campo_fecha + campo_hora, pagina_fecha?, pagina_hora?, zona_campo?, pagina_zona?}; personas: ruta)")
     pref = str(v.get("prefijo_folio") or "VER")
     if not re.fullmatch(r"[A-Z0-9]{2,8}", pref):
         raise VerificacionInvalida("verificacion.prefijo_folio: 2 a 8 mayúsculas o dígitos")
@@ -149,6 +154,10 @@ _LEER_JS = """(specs) => { const out = {}; for (const [k, s] of Object.entries(s
 _MES = {n: i for i, grupo in enumerate((("enero", "january"), ("febrero", "february"), ("marzo", "march"), ("abril", "april"),
         ("mayo", "may"), ("junio", "june"), ("julio", "july"), ("agosto", "august"), ("septiembre", "september"),
         ("octubre", "october"), ("noviembre", "november"), ("diciembre", "december")), 1) for n in grupo}
+# E16: abreviaturas («03 Dec 2026», «3 dic. 2026»). Solo cuentan JUNTO al día y al año (ver fecha_iso): «mar» puede ser
+# «martes» y «sat» un sábado.
+_MES_CORTO = {"ene": 1, "jan": 1, "feb": 2, "mar": 3, "abr": 4, "apr": 4, "jun": 6, "jul": 7, "ago": 8, "aug": 8,
+              "sep": 9, "sept": 9, "set": 9, "oct": 10, "nov": 11, "dic": 12, "dec": 12}
 
 
 def _plano(t: Any) -> str:
@@ -161,7 +170,22 @@ def fecha_iso(texto: Any) -> Optional[str]:
     if m:
         y, mo, d = (int(x) for x in m.groups())
     else:
-        pal = [w for w in re.sub(r"\bde(l)?\b", " ", t).split()]
+        pal = [re.sub(r"^(\d{1,2})(st|nd|rd|th|º|°)$", r"\1", w) for w in re.sub(r"\bde(l)?\b", " ", t.replace(".", " ")).split()]
+        # E16: día, mes y año SEGUIDOS (en cualquiera de los tres órdenes habituales), con el mes completo o abreviado
+        mes = lambda w: _MES.get(w) or _MES_CORTO.get(w)  # noqa: E731
+        for a, b, c in zip(pal, pal[1:], pal[2:]):
+            trio = None
+            if re.fullmatch(r"\d{1,2}", a) and mes(b) and re.fullmatch(r"\d{4}", c):
+                trio = (int(c), mes(b), int(a))
+            elif mes(a) and re.fullmatch(r"\d{1,2}", b) and re.fullmatch(r"\d{4}", c):
+                trio = (int(c), mes(a), int(b))
+            elif re.fullmatch(r"\d{4}", a) and mes(b) and re.fullmatch(r"\d{1,2}", c):
+                trio = (int(a), mes(b), int(c))
+            if trio:
+                try:
+                    return date(*trio).isoformat()
+                except ValueError:
+                    return None
         mo = next((_MES[w] for w in pal if w in _MES), None)
         nums = [int(re.sub(r"(st|nd|rd|th)$", "", w)) for w in pal if re.fullmatch(r"\d{1,4}(st|nd|rd|th)?", w)]
         y = next((n for n in nums if n > 1900), None)
@@ -253,9 +277,18 @@ def comparar_registro(reg: Any, comparar: Optional[dict], esperado: dict, cita: 
     if comp.get("servicio"):
         v = _campo(reg, comp["servicio"]["campo"])
         juzgar("servicio", (cita or {}).get("servicio"), None if v is None else str(v))
+    if comp.get("personas"):
+        v = _campo(reg, comp["personas"])
+        juzgar("personas", (cita or {}).get("personas"), str(int(v)) if isinstance(v, (int, float)) or
+               (isinstance(v, str) and v.strip().isdigit()) else None)
     ct = comp.get("cita")
     if ct:
-        inicio = str(_campo(reg, ct["campo"]) or "").replace("T", " ")[:16]
+        if ct.get("campo"):
+            inicio = str(_campo(reg, ct["campo"]) or "").replace("T", " ")[:16]
+        else:
+            # E16: fecha y hora en campos separados (p. ej. reserve_date «2026-12-03» y reserve_time «09:05:00»)
+            f_, h_ = fecha_iso(_campo(reg, ct["campo_fecha"])), hora_24(_campo(reg, ct["campo_hora"]))
+            inicio = f"{f_} {h_}" if f_ and h_ else ""
         c = cita or {}
         zr = _campo(reg, ct["zona_campo"]) if ct.get("zona_campo") else None
         zp = c.get("zona")

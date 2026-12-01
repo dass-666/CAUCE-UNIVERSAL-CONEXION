@@ -105,6 +105,10 @@ def reconocer(f: FieldDescriptor, campos_formulario: list[FieldDescriptor]) -> d
             return {"campo": campo, "decision_maxima": decision, "motivo": motivo, "evidencia": f"texto «{t[:60]}»"}
 
     concepto, por = field_concept(f)
+    if concepto == "prefijo_telefono":
+        # E16: el código de país no es el teléfono de Monitor (10 dígitos): se deja como lo pone la página
+        return {"campo": None, "decision_maxima": "humano", "evidencia": por,
+                "motivo": "prefijo telefónico (código de país): no es el número; se deja como lo pone la página"}
     if f.type in ("date", "datetime-local") or concepto in ("fecha", "fecha_nacimiento") or exacto in (
             "fecha_nacimiento", "fecha_solicitada", "fechas_desde", "fechas_hasta"):
         if concepto == "fecha_nacimiento" or exacto == "fecha_nacimiento":

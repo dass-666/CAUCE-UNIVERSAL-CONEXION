@@ -155,6 +155,8 @@
       <div class="linea">
         <label for="expediente-archivo">Expediente (JSON de Monitor)</label>
         <input type="file" id="expediente-archivo" accept=".json,application/json">
+        <label><input type="checkbox" id="preparar-etapas"> varias etapas</label>
+        <label title="La fecha, la hora y las demás condiciones se eligieron en la ventana: Forms no vuelve a abrir la dirección y comprueba que siguen igual hasta ENVIAR"><input type="checkbox" id="preparar-continuar"> continuar en la página abierta (fecha y hora ya elegidas en la ventana)</label>
         <button id="btn-preparar">Preparar expediente</button>
       </div>
       <div id="preparar-msg" class="msg" role="status"></div>

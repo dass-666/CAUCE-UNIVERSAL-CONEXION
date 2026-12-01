@@ -211,7 +211,8 @@ def cita_limpia(c: Any) -> Optional[dict]:
     """E15: lo pedido al enviar (servicio, fecha, hora, zona; sin datos personales). Solo formas válidas."""
     if not isinstance(c, dict):
         return None
-    reglas = {"servicio": r"[^\r\n]{1,40}", "fecha": r"\d{4}-\d{2}-\d{2}", "hora": r"\d{2}:\d{2}", "zona": r"[A-Za-z0-9_+/-]{1,60}"}
+    reglas = {"servicio": r"[^\r\n]{1,40}", "fecha": r"\d{4}-\d{2}-\d{2}", "hora": r"\d{2}:\d{2}", "zona": r"[A-Za-z0-9_+/-]{1,60}",
+              "personas": r"\d{1,4}"}       # E16: número de personas de la reservación
     out = {k: v for k, v in c.items() if k in reglas and isinstance(v, str) and re.fullmatch(reglas[k], v)}
     return out or None
 

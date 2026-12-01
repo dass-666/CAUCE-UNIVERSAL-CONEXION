@@ -121,6 +121,15 @@ def enviar_protegido(session: BrowserSession, confirmation_phrase: str, registro
     _exigir_veredicto(session)                       # E14: un recorrido por etapas que necesita a una persona no se envía
     if not getattr(session, "relleno_ok", False):
         raise PermissionError("El formulario no quedó como se esperaba (algún campo tiene diferencias o quedó sin rellenar): no se envía. Revise los campos marcados y vuelva a rellenar.")
+    # E16: la fecha, la hora y las demás condiciones de la reservación deben ser las de la preparación (la sesión de la
+    # página pudo cambiar entre tanto). Si cambiaron o ya no se ven, no se consume la aprobación ni se pulsa nada.
+    ctx = getattr(session, "contexto_reserva", None)
+    if ctx:
+        from .contexto_reserva import comprobar as _comprobar_ctx
+        motivo_ctx = _comprobar_ctx(session.page, ctx)
+        if motivo_ctx:
+            audit.log("envio_rechazado_contexto", codigo="contexto_cambiado")
+            raise PermissionError(f"Las condiciones de la reservación {motivo_ctx}: no se envía. Prepare el expediente de nuevo.")
     registro.comprobar(huella, destino, destino_v1)  # lanza OperacionBloqueada (subclase de PermissionError)
     analysis = session.inspect()
     if analysis.safety.blocked:
@@ -163,9 +172,13 @@ def enviar_protegido(session: BrowserSession, confirmation_phrase: str, registro
     sesion_ne = getattr(getattr(diagnostico, "c", None), "session_id", None) if diagnostico else None
     try:
         from .verificacion_lectura import leer_cita          # E15: qué cita se está pidiendo (antes del clic)
+        cita = leer_cita(session.page, comparar) or {}
+        for k in ("fecha", "hora", "personas"):              # E16: y las condiciones comprobadas de la reservación
+            if ctx and (ctx.get("inicial") or {}).get(k) and k not in cita:
+                cita[k] = ctx["inicial"][k]
         op = registro.iniciar(huella, analysis.source_label, token, sesion_ne, api_base if token else None,
                               destino=destino, destino_v1=destino_v1, referencia=referencia, perfil=perfil,
-                              cita=leer_cita(session.page, comparar))
+                              cita=cita or None)
     except BaseException as exc:
         session.aprobacion_en_uso = False
         # OperacionBloqueada es PermissionError, y PermissionError es OSError: antes un bloqueo detectado aquí se

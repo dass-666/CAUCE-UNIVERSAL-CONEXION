@@ -191,6 +191,8 @@ class Workspace:
         self.destino_rellenado = self.destino_v1_rellenado = None
         self.expediente_actual = None
         self.comparar_cita = None
+        if self.session is not None:
+            self.session.contexto_reserva = None      # E16: las condiciones de la reservación preparada
         self.ultimo_relleno = None
         self.ultimas_etapas = None
         self.analysis = None
@@ -412,6 +414,16 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
                          warnings=a.warnings)
             ws.proposals = match_fields(a.all_fields, columns_of(ws.rows)) if ws.rows else []
             return {"analysis": a.to_dict(), "proposals": [m.to_dict() for m in ws.proposals]}
+
+    @app.post("/api/contexto/proponer")
+    def contexto_proponer() -> dict[str, Any]:
+        """E16 · Solo lectura: condiciones de la reservación que la página abierta MUESTRA fuera del formulario (fecha,
+        hora, personas…), para que el asistente proponga comprobarlas. No pulsa ni escribe nada."""
+        if ws.session is None or not ws.session.loaded:
+            raise HTTPException(400, "Analice primero la página.")
+        from .. import contexto_reserva as CX
+        with ws.lock:
+            return {"propuesta": ws.worker.run(lambda: CX.proponer(ws.session.page))}
 
     # ------------------------------------------------------------- datos
     @app.post("/api/data")

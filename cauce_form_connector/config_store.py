@@ -84,11 +84,15 @@ class ProfileStore:
     def save_integration(self, name: str, analysis: AnalysisResult, campos: dict[str, str], *,
                          formulario_id: str, url: str, aprobado_por_ref: str,
                          equivalencias: Optional[dict[str, Any]] = None,
-                         formatos_fecha: Optional[dict[str, str]] = None) -> tuple[Path, str]:
+                         formatos_fecha: Optional[dict[str, str]] = None,
+                         formulario_clave: Optional[str] = None) -> tuple[Path, str]:
         """Guarda un perfil APROBADO para el modo de integración. `campos` = {nombre lógico: clave del campo}.
         Lo escribe una persona (o un proceso que ella ejecuta) tras revisar el formulario real: nada se
-        completa con sugerencias. Devuelve (ruta, sha256 del archivo)."""
-        fields = analysis.all_fields
+        completa con sugerencias. Devuelve (ruta, sha256 del archivo).
+
+        E16 · `formulario_clave`: el perfil usa UN solo formulario de la página; la estructura y la firma aprobadas son
+        las de ese formulario (un boletín o un buscador del pie no cuentan ni hacen cambiar la firma)."""
+        fields = [f for f in analysis.all_fields if not formulario_clave or f.form_key == formulario_clave]
         keys = {f.key for f in fields}
         desconocidos = sorted(set(campos.values()) - keys)
         if desconocidos or not campos or len(set(campos.values())) != len(campos):
@@ -105,6 +109,8 @@ class ProfileStore:
             "integracion": {"aprobado": True, "formulario_id": formulario_id, "url": url,
                             "aprobado_por_ref": aprobado_por_ref, "campos": dict(campos)},
         }
+        if formulario_clave:
+            profile["integracion"]["formulario_clave"] = formulario_clave
         if equivalencias:
             # Tablas código de Monitor -> valor de opción, aprobadas junto con el perfil: la huella SHA-256 las protege
             profile["integracion"]["equivalencias"] = equivalencias

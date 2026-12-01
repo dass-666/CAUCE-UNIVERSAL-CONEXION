@@ -55,7 +55,18 @@ MOTIVOS = {
     "VENTANA_EMERGENTE": "Una ventana emergente tapa el formulario y no es solo informativa (pide datos, consentimiento o un inicio de sesión): la decide una persona.",
     "VENTANA_NO_SE_CIERRA": "Una ventana informativa tapa el formulario y no se cerró.",
     "ELEGIR_EN_LA_PAGINA": "La etapa no tiene campos que rellenar y no deja continuar: falta una elección en la página (p. ej. día u hora).",
+    "CONTEXTO_CAMBIADO": "Las condiciones de la reservación (fecha, hora, personas…) cambiaron o dejaron de verse: no se continúa.",
 }
+
+
+def _contexto(session: Any) -> Optional[dict]:
+    """E16: relectura de las condiciones de la reservación preparada. None si siguen igual (o no hay que comprobarlas)."""
+    ctx = getattr(session, "contexto_reserva", None)
+    if not ctx:
+        return None
+    from .contexto_reserva import comprobar
+    motivo = comprobar(session.page, ctx)
+    return _persona("CONTEXTO_CAMBIADO", motivo) if motivo else None
 
 # E15 · Ventanas emergentes que tapan el formulario (solo LECTURA). Devuelve la ventana visible encima, su clase:
 #  - «acceso»: pide contraseña o iniciar sesión, o hay un CAPTCHA → se detiene (no se resuelve ni se rodea);
@@ -461,6 +472,8 @@ def rellenar_por_etapas(session: Any, mapping: dict[str, Optional[str]], row: di
                 continue
             v = evaluar_etapa(session, rep, hechos, mapping, revisados, row, form_key,
                               tolerados if escritos else ())
+        if puede_continuar(v):
+            v = _contexto(session) or v             # E16: misma fecha, hora y personas en cada etapa
         v["etapa"] = n_etapa
         info["veredicto"] = v
         audit.log("etapa_evaluada", count=n_etapa, estado=v["veredicto"], codigo=v["motivo"])
@@ -538,6 +551,8 @@ def rellenar_por_etapas(session: Any, mapping: dict[str, Optional[str]], row: di
         cambiados, _aus = _perdidos(session, aplicado, solo_visibles=False)
         if cambiados:
             final = _persona("VALORES_PERDIDOS_AL_VOLVER", "un valor ya escrito cambió o se borró al avanzar", cambiados)
+        else:
+            final = _contexto(session) or final
     final["etapa"] = final.get("etapa") or n_etapa
     informe["veredicto"] = final
     informe["lista_para_envio"] = puede_continuar(final) and final["motivo"] == LISTO_PARA_ENVIAR

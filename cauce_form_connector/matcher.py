@@ -98,7 +98,27 @@ def concept_of_text(text: str) -> Optional[str]:
     return None
 
 
+# E16 · prefijo telefónico (código de país) frente al número de teléfono. Un selector de país junto al teléfono
+# («Telephone country code», intl-tel-input, «Lada») NO es el teléfono: escribir ahí el número es un error.
+_PREFIJO_TXT = re.compile(r"country ?code|dial ?code|calling ?code|phone ?code|codigo (de |del )?pais|prefijo|\blada\b|"
+                          r"indicativo|codigo internacional|country ?calling")
+_PREFIJO_OPCION = re.compile(r"\+\s?\d{1,4}\b")
+
+
+def es_prefijo_telefonico(f: FieldDescriptor) -> bool:
+    if (f.autocomplete or "").split()[-1:] == ["tel-country-code"]:
+        return True
+    t = normalize(_split_camel(" ".join([f.label, f.name, f.id, f.placeholder, f.aria_label])))
+    if _PREFIJO_TXT.search(t):
+        return True
+    # lista de países con su prefijo («Mexico +52», «United States+1»): la mayoría de las opciones lo llevan
+    ops = [f"{o.label} {o.value}" for o in (f.options or [])][:300]
+    return len(ops) >= 5 and sum(1 for o in ops if _PREFIJO_OPCION.search(o)) >= 0.6 * len(ops)
+
+
 def field_concept(f: FieldDescriptor) -> tuple[Optional[str], str]:
+    if es_prefijo_telefonico(f):
+        return "prefijo_telefono", "prefijo telefónico (código de país), no el número"
     token = (f.autocomplete or "").split()[-1] if f.autocomplete else ""
     if token in AUTOCOMPLETE_CONCEPTS:
         return AUTOCOMPLETE_CONCEPTS[token], f"autocomplete={token}"

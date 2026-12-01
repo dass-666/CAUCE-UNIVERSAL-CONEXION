@@ -211,6 +211,9 @@ class BrowserSession:
         self.escrituras_vistas: list[tuple[str, float]] = []   # (método, instante) de escrituras al sitio del formulario
         # E14: veredicto del último recorrido por etapas (None si el último relleno fue de una sola pasada)
         self.veredicto_etapas: Optional[dict] = None
+        # E16: condiciones de la reservación leídas al preparar ({spec, inicial}); se comprueban en cada etapa y antes
+        # de ENVIAR. Un contexto nuevo del navegador es otra sesión: se olvidan.
+        self.contexto_reserva: Optional[dict] = None
 
     def _avisar_cierre(self) -> None:
         if self._cierre_propio or self.on_cierre_inesperado is None:
@@ -308,6 +311,7 @@ class BrowserSession:
         self.submit_armed, self.submit_events, self._observed_page = False, [], None
         self.escrituras_vistas = []
         self.veredicto_etapas = None
+        self.contexto_reserva = None
         # offline=True emula "sin conexión" en el propio Chromium: cubre lo que el enrutado de
         # Playwright no intercepta (p. ej. navigator.sendBeacon), además de abortar con route.
         # E15: zona horaria de operación (la de Monitor) para las páginas que pintan las horas en la del navegador

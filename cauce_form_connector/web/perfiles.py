@@ -53,6 +53,11 @@ class PrepararIn(BaseModel):
     por_etapas: bool = False               # E14: recorrer el formulario etapa a etapa («Siguiente» no es un envío)
     solo_verificar: bool = False           # E15: rellenar y verificar SIN dejar nada armado para enviar (Ventanilla)
     referencia: Optional[str] = None       # E15: nº de expediente para enlazar la operación (no se escribe en la página)
+    # E16 · aplicaciones dinámicas: condiciones que la reservación DEBE tener ({fecha, hora, personas…}, las elige el
+    # operador o Monitor) y preparar sobre la página ya abierta en la ventana (sesión con fecha y hora elegidas) sin
+    # volver a abrir la dirección
+    contexto_esperado: Optional[dict] = None
+    continuar_en_pagina: bool = False
 
 
 def carpeta(settings: Any) -> Path:
@@ -95,6 +100,8 @@ def huella_correspondencias(cfg: dict) -> str:
         datos["consultas_lectura"] = sorted(cfg["consultas_lectura"])
     if cfg.get("verificacion"):                   # E15: y CÓMO se verifica un envío (consulta de solo lectura)
         datos["verificacion"] = cfg["verificacion"]
+    if cfg.get("contexto"):                       # E16: y DÓNDE se leen fecha, hora y demás condiciones de la reservación
+        datos["contexto"] = cfg["contexto"]
     datos["url"] = url_limpia(cfg.get("url"))
     datos["formulario_id"] = str(cfg.get("formulario_id") or "")
     canon = json.dumps(datos, ensure_ascii=False, sort_keys=True)
@@ -175,6 +182,7 @@ def detalle(settings: Any, nombre: str) -> dict:
             "rutas_expediente": sorted(M.ESQUEMA) + [P.MANUAL, P.VACIO],
             # E15: lo que también se aprueba (para revisarlo y para completar el perfil sin rehacerlo)
             "consultas_lectura": list(cfg.get("consultas_lectura") or []), "verificacion": cfg.get("verificacion"),
+            "contexto": cfg.get("contexto"), "formulario": P.formulario_del_perfil(cfg),
             "verificacion_con_credencial": _hay_credencial(settings, cfg["perfil"]), **estado(cfg, settings)}
 
 
@@ -200,6 +208,8 @@ def importar(settings: Any, body: ImportarIn) -> dict:
         try:
             from .. import verificacion_lectura as VL
             VL.validar(body.perfil.get("verificacion"))
+            from .. import contexto_reserva as CX
+            CX.validar(body.perfil.get("contexto"))
         except ValueError as exc:
             raise P.ConfigInvalida(str(exc)) from None
         UrlPolicy.load(settings.allowed_hosts_file).check(body.perfil["url"], True)   # dominio en la lista
@@ -378,17 +388,22 @@ def comparar_estructura(analisis: Any, settings: Any, cfg: dict) -> dict:
     info = P.info_perfil(cfg, settings)
     if not info:
         return {"aprobado": False, "coincide": None, "cambios": None}
-    actual = structure_signature_v2(analisis.all_fields)
+    # E16: un perfil aprobado sobre UN formulario se compara solo con ese formulario (otros, como un boletín, no cuentan)
+    clave = info.get("formulario_clave")
+    campos = [f for f in analisis.all_fields if not clave or f.form_key == clave]
+    actual = structure_signature_v2(campos)
     if actual == info["firma"]:
         return {"aprobado": True, "coincide": True, "cambios": None}
     guardado = json.loads(ProfileStore(settings.profiles_dir).path_of(cfg["perfil"]).read_text("utf-8"))
-    return {"aprobado": True, "coincide": False, "cambios": diff_structure(guardado["fields"], analisis.all_fields)}
+    return {"aprobado": True, "coincide": False, "cambios": diff_structure(guardado["fields"], campos)}
 
 
 def preparar(ws: Any, body: PrepararIn, rellenar) -> dict:
     """Expediente + perfil APROBADO → formulario rellenado y verificado en el navegador del puesto. No envía: el envío
     sigue la modalidad activa (manual, supervisada con ENVIAR o lote automático) y el registro de operaciones."""
     settings = ws.settings
+    if body.continuar_en_pagina and getattr(ws, "lectura_publica", False):
+        raise HTTPException(409, "La página abierta se analizó como página pública (solo lectura): no se prepara sobre ella.")
     # Lo del expediente anterior no sobrevive a la preparación de otro, aunque esta falle a medio camino
     ws.descartar_datos()
     cfg = _cargar(settings, body.perfil)
@@ -421,11 +436,29 @@ def preparar(ws: Any, body: PrepararIn, rellenar) -> dict:
     def abrir():
         s.open_url(url, policy.guard(body.autorizado))
         return s.inspect()
+
+    def en_la_pagina():
+        # E16: la persona eligió fecha, hora y demás condiciones en la ventana (aplicaciones cuya sesión las guarda, sin
+        # API de disponibilidad): se prepara SOBRE esa página, sin abrir otra vez la dirección (se perdería la sesión).
+        # Tiene que ser el mismo sitio y la misma ruta que el perfil aprobado.
+        from urllib.parse import urlsplit
+        if not s.loaded or s.page is None or s.page.is_closed():
+            raise LookupError("No hay ninguna página abierta en la ventana de Forms.")
+        a, b = urlsplit(s.page.url), urlsplit(url)
+        if (a.scheme, a.hostname, a.port, a.path.rstrip("/")) != (b.scheme, b.hostname, b.port, b.path.rstrip("/")):
+            raise LookupError("La página abierta no es la del perfil aprobado (otro sitio u otra ruta).")
+        if s.solo_lectura_red:
+            raise LookupError("La página abierta se analizó en solo lectura: no se prepara sobre ella.")
+        s._url = s.page.url
+        s.settle()
+        return s.inspect()
     from ..page_inspector import AccesoRestringido
     try:
         with ws.lock:
-            analisis = ws.worker.run(abrir)
+            analisis = ws.worker.run(en_la_pagina if body.continuar_en_pagina else abrir)
     except AccesoRestringido as exc:
+        raise HTTPException(409, str(exc))
+    except LookupError as exc:
         raise HTTPException(409, str(exc))
     ws.analysis = analisis
     ws.lectura_publica = False
@@ -440,6 +473,33 @@ def preparar(ws: Any, body: PrepararIn, rellenar) -> dict:
         raise HTTPException(409, json.dumps({"detalle": "La estructura del formulario cambió desde que se aprobó el perfil: "
                                              "analícelo de nuevo, revise y apruebe otra vez.",
                                              "cambios": est["cambios"]}, ensure_ascii=False))
+    # E16 · condiciones de la reservación (fecha, hora, personas…): se leen ANTES de escribir nada. Ilegibles o distintas
+    # de las esperadas → no se rellena. Después se vuelven a comprobar en cada etapa y justo antes de ENVIAR.
+    from .. import contexto_reserva as CX
+    contexto_leido: dict = {}
+    spec = cfg.get("contexto")
+    if spec:
+        try:
+            esperado = CX.esperado_de(body.expediente, body.contexto_esperado, spec)
+        except CX.ContextoInvalido as exc:
+            raise HTTPException(400, str(exc))
+        with ws.lock:
+            contexto_leido, ilegibles = ws.worker.run(lambda: CX.leer(s.page, spec))
+        if ilegibles:
+            raise HTTPException(409, json.dumps({
+                "motivo": "CONTEXTO_ILEGIBLE", "dimensiones": ilegibles,
+                "detalle": "La página no muestra (o no se entiende) alguna condición de la reservación: no se rellena. "
+                           "Elija la fecha y la hora en la ventana y prepare «continuando en la página abierta»."},
+                ensure_ascii=False))
+        dif = CX.diferencias(esperado, contexto_leido)
+        if dif:
+            raise HTTPException(409, json.dumps({
+                "motivo": "CONTEXTO_DISTINTO", "dimensiones": dif, "leido": contexto_leido, "esperado": esperado,
+                "detalle": "La reservación de la página no es la que se pide: no se rellena."}, ensure_ascii=False))
+        s.contexto_reserva = {"spec": dict(spec), "inicial": dict(contexto_leido)}
+    elif body.contexto_esperado:
+        raise HTTPException(409, "El perfil aprobado no declara dónde se leen las condiciones de la reservación: no se "
+                                 "puede comprobar el contexto pedido.")
     ws.comparar_cita = (cfg.get("verificacion") or {}).get("comparar")     # E15: del perfil APROBADO
     ws.rows = [dict(valores)]
     mapping = {cfg["campos_formulario"][l]: l for l in valores}
@@ -449,7 +509,16 @@ def preparar(ws: Any, body: PrepararIn, rellenar) -> dict:
     for l, ruta in cfg["campos_expediente"].items():
         if ruta in (P.MANUAL, P.VACIO) and l in cfg["campos_formulario"]:
             mapping.setdefault(cfg["campos_formulario"][l], None)
-    rep = rellenar(mapping, 0, body.delay_ms, False, por_etapas=body.por_etapas)
+    # E16: solo el formulario del perfil (aprobado desde E16 sobre un único formulario); los demás de la página
+    # (boletín, buscador) ni se rellenan ni detienen el recorrido
+    rep = rellenar(mapping, 0, body.delay_ms, False, info.get("formulario_clave"), por_etapas=body.por_etapas)
+    if spec and rep.get("ok"):
+        with ws.lock:
+            motivo_ctx = ws.worker.run(lambda: CX.comprobar(s.page, s.contexto_reserva))
+        if motivo_ctx:
+            s.relleno_ok = False
+            rep = dict(rep, ok=False)
+            avisos = list(avisos) + [f"Las condiciones de la reservación {motivo_ctx}: no se envía."]
     # E15: un formulario de varias etapas preparado como de una sola queda «verificado» en su primera etapa, pero sin botón
     # de envío a la vista Forms no lo enviará. Se dice ya, como una diferencia, en lugar de descubrirlo al confirmar.
     def _boton_visible() -> bool:
@@ -489,7 +558,8 @@ def preparar(ws: Any, body: PrepararIn, rellenar) -> dict:
         ws.expediente_actual = dict(ws.expediente_actual, solo_verificacion=True)
     out = {"report": rep, "faltan": faltan, "avisos": avisos, "perfil": cfg["perfil"], "estructura": est,
            "envio_permitido": bool(rep["ok"]) and not faltan and not body.solo_verificar,
-           "solo_verificacion": bool(body.solo_verificar), "verificado_sin_diferencias": bool(rep["ok"])}
+           "solo_verificacion": bool(body.solo_verificar), "verificado_sin_diferencias": bool(rep["ok"]),
+           "contexto": contexto_leido, "formulario": info.get("formulario_clave")}
     if getattr(ws, "ultimas_etapas", None):
         from ..etapas import publico
         out["etapas"] = publico(ws.ultimas_etapas)

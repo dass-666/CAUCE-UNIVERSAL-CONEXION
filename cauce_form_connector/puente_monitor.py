@@ -134,6 +134,14 @@ def leer_fuente(nombre: str, columna: str, expediente: dict, directorio: Optiona
     return v.strip(), ""
 
 
+def formulario_del_perfil(cfg: dict) -> Optional[str]:
+    """E16: el formulario de la página que usa el perfil (la parte «formulario» de las claves «formulario::campo») si TODOS
+    sus campos son de uno solo; si no, None (se mira la página entera, como antes)."""
+    claves = list(cfg.get("campos_formulario", {}).values())
+    pref = {c.split("::", 1)[0] for c in claves if "::" in c}
+    return pref.pop() if claves and len(pref) == 1 and all("::" in c for c in claves) else None
+
+
 def campos_manuales(cfg: dict) -> list[str]:
     return [l for l, r in cfg["campos_expediente"].items() if r == MANUAL]
 
@@ -254,11 +262,13 @@ def aprobar_perfil(cfg: dict, settings: Settings, *, aprobado_por: str, autoriza
     ruta, sha = ProfileStore(settings.profiles_dir).save_integration(
         cfg["perfil"], analisis, cfg["campos_formulario"], formulario_id=cfg["formulario_id"],
         url=cfg["url"].split("?")[0].split("#")[0], aprobado_por_ref=aprobado_por, equivalencias=equiv or None,
-        formatos_fecha=cfg.get("formatos_fecha") or None)
+        formatos_fecha=cfg.get("formatos_fecha") or None, formulario_clave=formulario_del_perfil(cfg))
     cobertura = {l: {"codigos_cubiertos": sorted(t["valores"]),
                      "codigos_sin_fila": sorted(set(M.ESQUEMA[t["campo_monitor"]]["codigos"] or []) - set(t["valores"]))}
                  for l, t in equiv.items()}
-    return {"perfil": cfg["perfil"], "perfil_sha256": sha, "firma": structure_signature_v2(analisis.all_fields),
+    fk = formulario_del_perfil(cfg)
+    return {"perfil": cfg["perfil"], "perfil_sha256": sha,
+            "firma": structure_signature_v2([f for f in analisis.all_fields if not fk or f.form_key == fk]),
             "archivo": str(ruta), "aprobado_por": aprobado_por, "equivalencias": cobertura}
 
 
@@ -271,7 +281,9 @@ def info_perfil(cfg: dict, settings: Settings) -> Optional[dict]:
         return {"perfil_sha256": store.sha256_of_file(path), "firma": perfil["structure_signature_v2"],
                 "aprobado_por": perfil["integracion"]["aprobado_por_ref"],
                 "equivalencias": perfil["integracion"].get("equivalencias") or {},
-                "formatos_fecha": perfil["integracion"].get("formatos_fecha") or {}}
+                "formatos_fecha": perfil["integracion"].get("formatos_fecha") or {},
+                # E16: los perfiles aprobados desde E16 miran solo su formulario; los anteriores, la página entera
+                "formulario_clave": perfil["integracion"].get("formulario_clave")}
     except (OSError, ValueError, KeyError, TypeError):
         return None
 

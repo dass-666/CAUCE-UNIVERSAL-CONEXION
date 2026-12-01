@@ -524,15 +524,19 @@ $("#btn-preparar").addEventListener("click", async () => {
   msg(out, "Abriendo el formulario, rellenando y verificando…", "info");
   try {
     const d = await postJSON("/api/expediente/preparar", { perfil: perfilSel.archivo, expediente,
-      autorizado: $("#perfil-autorizado").checked, delay_ms: Number($("#delay").value) || null });
+      autorizado: $("#perfil-autorizado").checked, delay_ms: Number($("#delay").value) || null,
+      por_etapas: $("#preparar-etapas").checked, continuar_en_pagina: $("#preparar-continuar").checked });
     const partes = [];
+    // E16: condiciones de la reservación leídas en la página (se vuelven a comprobar en cada etapa y antes de ENVIAR)
+    if (d.contexto && Object.keys(d.contexto).length) partes.push("Reservación: " + Object.entries(d.contexto).map(([k, v]) => k + " " + v).join(" · ") + ".");
     if (d.envio_permitido) partes.push("Formulario rellenado y verificado. Revise la ventana y envíe según la modalidad (paso 5).");
     else partes.push("Forms NO enviará este expediente: " + (d.faltan.length ? "faltan datos (" + d.faltan.join(", ") + "); complételos en la ventana o corrija el expediente." : "hay campos con diferencias."));
     if (d.avisos.length) partes.push("Avisos: " + d.avisos.join(" "));
     msg(out, partes.join(" "), d.envio_permitido ? "ok" : "error");
   } catch (e) {
     let t = e.message;
-    try { const j = JSON.parse(t); t = j.detalle + (j.cambios ? " Cambios: " + JSON.stringify(j.cambios) : ""); } catch (_) { /* texto normal */ }
+    try { const j = JSON.parse(t); t = j.detalle + (j.cambios ? " Cambios: " + JSON.stringify(j.cambios) : "")
+      + (j.dimensiones ? " (" + j.dimensiones.join(", ") + ")" : "") + (j.leido ? " En la página: " + Object.entries(j.leido).map(([k, v]) => k + " " + v).join(" · ") + "." : ""); } catch (_) { /* texto normal */ }
     msg(out, t, "error");
     cargarPerfilesFormulario();
   } finally { b.disabled = false; refrescarTrabajo(); }
@@ -569,7 +573,16 @@ function asistentePerfil() {
   // E15: obligatorio también por asterisco, ARIA, clase o validación de la página
   const obligatorio = (f) => !!(f.required || f.obligatorio_por);
   const POR = { aria: "aria-required", clase: "clase «required»", asterisco: "asterisco en el rótulo", validacion: "lo exige la página al validar" };
+  // E16: el prefijo telefónico (código de país) NO es el teléfono: se deja como lo pone la página
+  const esPrefijo = (f) => {
+    const t = [f.name, f.id, f.label, f.placeholder, f.aria_label].join(" ").replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase()
+      .normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[_\-.]+/g, " ");
+    if (/tel-country-code/.test(f.autocomplete || "") || /country ?code|dial ?code|calling ?code|phone ?code|codigo (de |del )?pais|prefijo|\blada\b|indicativo/.test(t)) return true;
+    const ops = (f.options || []).slice(0, 300).map((o) => (o.label || "") + " " + (o.value || ""));
+    return ops.length >= 5 && ops.filter((o) => /\+\s?\d{1,4}\b/.test(o)).length >= 0.6 * ops.length;
+  };
   const sugerir = (f, todos) => {
+    if (esPrefijo(f)) return obligatorio(f) ? "" : "@vacio";
     const t = [f.name, f.id, f.label, f.autocomplete, f.type].join(" ").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
     // E15: nombre y apellidos separados (si el formulario tiene un campo de apellido)
     const esApellido = (x) => /apellido|last.?name|surname|family.?name|family-name/.test([x.name, x.id, x.label, x.autocomplete].join(" ").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, ""));
@@ -585,7 +598,9 @@ function asistentePerfil() {
   // E15: se puede elegir CUALQUIER formulario detectado (los ocultos, marcados); cada propuesta dice por qué
   let analisis = null, formElegido = null;
   const RELLENABLE = (f) => !["hidden", "submit", "button", "reset", "image", "file", "password"].includes(f.type);
-  const motivoDe = (f, ruta) => ruta && ruta !== "@vacio"
+  const motivoDe = (f, ruta) => esPrefijo(f) && (!ruta || ruta === "@vacio")
+    ? { clase: obligatorio(f) ? "falta" : "opcional", texto: "prefijo telefónico (código de país), no el número: se deja como lo pone la página" + (obligatorio(f) ? "; es OBLIGATORIO: elija «@manual» si la persona debe cambiarlo" : " («@vacio»)") }
+    : ruta && ruta !== "@vacio"
     ? { clase: "con", texto: `propuesto: su rótulo o nombre se parece a «${ruta}»` }
     : obligatorio(f) ? { clase: "falta", texto: "sin equivalencia en Monitor y OBLIGATORIO" + (f.obligatorio_por ? ` (${POR[f.obligatorio_por] || f.obligatorio_por})` : "") + ": elija un dato o «@manual» (lo escribe la persona)" }
       : { clase: "opcional", texto: "sin equivalencia en Monitor; es opcional y se deja vacío («@vacio»)" };
@@ -597,6 +612,17 @@ function asistentePerfil() {
     return `<div id="ap-consultas"><h3>Consultas de la página</h3><p class="ayuda">Al cargar, la página pidió estos datos con POST. Marque solo las que <b>consultan</b> (p. ej. horas disponibles): con el perfil aprobado podrán salir; el envío final nunca.</p>`
       + rutas.map((r, i) => ENVIO.test(r) ? `<div class="ayuda">${esc(r)} · parece un envío: no se ofrece</div>`
         : `<label><input type="checkbox" data-consulta="${esc(r)}"> ${esc(r)}</label>`).join("<br>") + "</div>";
+  };
+  // E16: condiciones de la reservación que la página MUESTRA fuera del formulario (fecha, hora, personas…). Con el perfil
+  // aprobado, Forms las lee al preparar, en cada etapa y antes de ENVIAR; si cambian, se detiene.
+  const proponerContexto = async () => {
+    const caja = $("#ap-contexto"); if (!caja) return;
+    try {
+      const r = await api("/api/contexto/proponer", { method: "POST" });
+      const p = Object.entries(r.propuesta || {});
+      caja.innerHTML = !p.length ? "" : `<h3>Condiciones de la reservación</h3><p class="ayuda">La página muestra estas condiciones fuera del formulario. Marque las que Forms debe comprobar al preparar, en cada etapa y antes de ENVIAR (si cambian, se detiene).</p>`
+        + p.map(([k, v]) => `<label><input type="checkbox" checked data-contexto="${esc(k)}" data-spec="${esc(v.spec)}"> ${esc(k)}: «${esc(v.ejemplo)}» <span class="ayuda">(${esc(v.spec)})</span></label>`).join("<br>");
+    } catch (_) { caja.innerHTML = ""; }
   };
   const pintarFormulario = (idx) => {
     const form = analisis.forms[idx] || { fields: [] };
@@ -620,7 +646,8 @@ function asistentePerfil() {
       + (campos.length ? `<table><thead><tr><th>Campo del formulario</th><th>Tipo</th><th>Obligatorio</th><th>Dato de Monitor</th><th>Por qué</th></tr></thead><tbody>` +
         campos.map((f, i) => `<tr data-motivo="${mot[i].clase}"><td><b>${esc(f.label || f.name || f.key)}</b><br><span class="ayuda">${esc(f.key)}</span></td><td>${esc(f.type)}</td>
           <td>${obligatorio(f) ? "sí" + (f.obligatorio_por ? ` <span class="ayuda">(${esc(POR[f.obligatorio_por] || f.obligatorio_por)})</span>` : "") : "no"}</td><td><select data-ap="${i}">${opciones(props[i])}</select></td><td class="ayuda">${esc(mot[i].texto)}</td></tr>`).join("") + "</tbody></table>" : "")
-      + consultasHtml();
+      + consultasHtml() + '<div id="ap-contexto"></div>';
+    proponerContexto();
     $("#ap-acciones").hidden = !campos.length; $("#ap-aprobar").disabled = true; guardado = null;
     $("#ap-aprobar").title = form.destino_restringido ? "Destino de envío restringido: no se puede aprobar" : "";
   };
@@ -675,6 +702,7 @@ function asistentePerfil() {
     const perfil = { version: 1, formulario_id: "frm_" + nombre, perfil: nombre, nombre: nombre.replace(/_/g, " "),
       url: $("#ap-url").value.trim(), campos_formulario: cf, campos_expediente: ce, equivalencias: eq,
       consultas_lectura: [...document.querySelectorAll("#ap-consultas input[data-consulta]:checked")].map((x) => x.dataset.consulta),
+      ...(document.querySelector("#ap-contexto input[data-contexto]:checked") ? { contexto: Object.fromEntries([...document.querySelectorAll("#ap-contexto input[data-contexto]:checked")].map((x) => [x.dataset.contexto, x.dataset.spec])) } : {}),
       _borrador: { estado: "pendiente_revision", formulario: formElegido ? formElegido.key : null,
         destino_envio: formElegido ? formElegido.action_url || null : null,
         destino_restringido: formElegido ? formElegido.destino_restringido || null : null } };
