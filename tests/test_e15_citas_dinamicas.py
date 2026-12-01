@@ -431,7 +431,9 @@ def test_comparar_identidad_servicio_fecha_y_hora():
     assert VL.comparar_registro(_REG, _COMPARAR, dict(_ESP, telefono="5599999999"), cita)["discrepancias"] == ["telefono"]
     # sin dato en un lado: «no disponible», ni confirma ni contradice
     r = VL.comparar_registro({**_REG, "customer": {"email": "ana@example.test"}}, _COMPARAR, _ESP, None)
-    assert r["discrepancias"] == [] and set(r["no_disponible"]) == {"identidad", "telefono", "servicio", "fecha", "hora"}
+    # E16: lo que NOSOTROS enviamos (identidad, teléfono) y el registro no trae es un dato AUSENTE en el servidor
+    assert r["discrepancias"] == [] and set(r["no_disponible"]) == {"servicio", "fecha", "hora"}
+    assert set(r["ausentes"]) == {"identidad", "telefono"}
 
 
 def _conciliar_con(puesto, sitio, cambios):

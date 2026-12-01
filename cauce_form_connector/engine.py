@@ -131,9 +131,16 @@ def fill_form(session: BrowserSession, mapping: dict[str, Optional[str]], row: d
 
     # Verificación final: la página pudo reformatear valores al perder el foco
     final_fields = {f.key: f for f in session.inspect().all_fields}
+    from .telefono import comprobar as comprobar_telefono
     for key, res in done.items():
         if res.method != "omitido" and key in final_fields:
             verify_field(session.page, final_fields[key], res, res.expected)
+            # E16: teléfono internacional: además del campo visible, el valor que recibiría el portal
+            if res.status in ("ok", "ok_normalizado"):
+                motivo = comprobar_telefono(session.page, final_fields[key], res.expected)
+                if motivo:
+                    res.status, res.detail = "diferente", motivo
+                    audit.log("telefono_no_aceptado", field_key=key, status=res.status)
 
     for res in done.values():           # que se vea en el informe aunque la verificación reescriba el detalle
         if res.focus_retries and res.status != "error":

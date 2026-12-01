@@ -268,3 +268,102 @@ def test_contexto_cambiado_antes_de_enviar_no_envia_y_luego_concilia(puesto, sit
                    timeout=T).json()
     assert c["estado"] == "confirmada" and c["folio"] == "TI-1", c
     assert {"fecha", "hora", "personas", "identidad"} <= set(c["comprobado"])
+
+
+# ------------------------------------------------------------------------------------- pendientes E16
+TEL = """<!doctype html><html><head><meta charset="utf-8"></head><body>
+<form id="f" action="/x" method="post">
+  <label for="nom">First Name</label><input id="nom" name="first_name">
+  <label for="tel">Telephone</label>
+  <div class="iti"><div class="iti__selected-dial-code">+52</div>
+    <input id="tel" type="text" data-hidden-input-id="tel-oculto" autocomplete="off"></div>
+  <input type="hidden" id="tel-oculto"><div class="text-danger" id="aviso"></div>
+  <button type="submit">Complete</button></form>
+<script>
+const VALIDO = __VALIDO__;
+document.getElementById("tel").addEventListener("keyup", (e) => {
+  const v = e.target.value.replace(/\\D/g, "");
+  if (VALIDO && v.length === 10) { document.getElementById("tel-oculto").value = "+52" + v; document.getElementById("aviso").textContent = ""; }
+  else document.getElementById("aviso").textContent = "Invalid number";
+});
+</script></body></html>"""
+
+
+class SitioTel:
+    def __init__(self, valido: bool):
+        html = TEL.replace("__VALIDO__", "true" if valido else "false").encode()
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(html)))
+                self.end_headers()
+                self.wfile.write(html)
+
+            def log_message(self, *a):
+                pass
+        self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.srv.server_address[1]}/reserva"
+
+    def cerrar(self):
+        self.srv.shutdown()
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize("valido", [True, False])
+def test_telefono_internacional_visible_y_valor_que_recibe_el_portal(puesto, valido):
+    ws, base = puesto
+    s = SitioTel(valido)
+    try:
+        p = {"version": 1, "formulario_id": "frm_tel", "perfil": "tel", "nombre": "tel", "url": s.url,
+             "campos_formulario": {"nombres": "f::first_name", "telefono": "f::tel"},
+             "campos_expediente": {"nombres": "nombres", "telefono": "telefono"}}
+        _aprobar(base, p)
+        r = httpx.post(base + "/api/expediente/preparar", json={"perfil": "tel", "expediente": EXP, "delay_ms": 0}, timeout=T)
+        assert r.status_code == 200, r.text
+        d = r.json()
+        tel = next(x for x in d["report"]["results"] if x["field_key"] == "f::tel")
+        assert _valor(ws, "#tel") == "5550000088"                      # el campo visible quedó bien en los dos casos
+        if valido:
+            assert tel["status"] == "ok" and d["envio_permitido"] is True
+        else:
+            # el componente no lo aceptó: el portal recibiría el teléfono vacío → diferencia y sin envío
+            assert tel["status"] == "diferente" and "Invalid number" in tel["detail"], tel
+            assert d["envio_permitido"] is False
+            assert httpx.post(base + "/api/submit", json={"phrase": "ENVIAR"}, timeout=T).status_code == 403
+    finally:
+        s.cerrar()
+
+
+def test_dato_enviado_que_no_consta_en_el_servidor_no_verifica_del_todo():
+    reg = {"attributes": {"first_name": "Rosa", "last_name": "Ficticia", "telephone": "",
+                          "reserve_date": "2026-12-03", "reserve_time": "09:05:00", "guest_num": 3}}
+    r = VL.comparar_registro(reg, VERIF["comparar"], {"nombres": "Rosa", "apellidos": "Ficticia", "telefono": "5550000088"},
+                             {"fecha": "2026-12-03", "hora": "09:05", "personas": "3"})
+    assert r["ausentes"] == ["telefono"] and not r["discrepancias"]
+    # sin dato de nuestro lado no es un dato ausente: no confirma ni contradice
+    r = VL.comparar_registro(reg, VERIF["comparar"], {"nombres": "Rosa", "apellidos": "Ficticia"},
+                             {"fecha": "2026-12-03", "hora": "09:05", "personas": "3"})
+    assert r["ausentes"] == [] and "telefono" in r["no_disponible"]
+
+
+@pytest.mark.browser
+def test_conciliacion_con_dato_ausente_sigue_incierta(puesto, sitio):
+    ws, base = puesto
+    _aprobar(base, _perfil(sitio.url, verif=VERIF))
+    r = _preparar(base, por_etapas=True)
+    assert r.status_code == 200 and r.json()["envio_permitido"] is True, r.text
+    op = httpx.post(base + "/api/submit", json={"phrase": "ENVIAR"}, timeout=T).json()["operacion"]
+    sitio.reservas[-1]["attributes"]["telephone"] = ""                 # el servidor no guardó el teléfono
+    httpx.post(base + "/api/perfiles-formulario/reserva_dinamica/credencial-verificacion", json={"token": "token-lectura"},
+               timeout=T).raise_for_status()
+    c = httpx.post(base + f"/api/operaciones/{op['id']}/conciliar", json={"perfil": "reserva_dinamica", "expediente": EXP},
+                   timeout=T).json()
+    assert c["estado"] == "incierta" and c["motivo"] == "dato_ausente_en_servidor" and c["ausentes"] == ["telefono"], c
+    assert c["folio_candidato"] == "TI-1"
+    assert ws.registro.get(op["id"])["conciliacion"]["ausentes"] == ["telefono"]
+    # el duplicado sigue bloqueado
+    _preparar(base, por_etapas=True)
+    assert httpx.post(base + "/api/submit", json={"phrase": "ENVIAR"}, timeout=T).status_code == 409

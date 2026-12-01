@@ -611,14 +611,16 @@ def conciliar(ws: Any, oid: str, body: ConciliarIn) -> dict:
     esperado.setdefault("nombre", body.expediente.get("nombre"))
     r = VL.buscar(apr.get("url_completa") or cfg["url"], verif, str(valor), token, desde=o.get("creada"),
                   esperado=esperado, cita=o.get("cita"))
-    comp = {k: r.get(k) or [] for k in ("comprobado", "discrepancias", "no_disponible")}
+    comp = {k: r.get(k) or [] for k in ("comprobado", "discrepancias", "no_disponible", "ausentes")}
     if r["resultado"] == "una":
         ws.registro.anotar_conciliacion(oid, comp)
         op = ws.registro.confirmar_por_consulta(oid, r["folio"])
         return {"operacion": op["id"], "estado": op["estado"], "folio": op["folio"], "cambio": True,
                 "coincidencias": 1, **comp}
-    motivo = {"ninguna": "sin_constancia", "varias": "varias_coincidencias", "discrepancia": "discrepancia"}.get(
-        r["resultado"], r.get("error"))
+    motivo = {"ninguna": "sin_constancia", "varias": "varias_coincidencias", "discrepancia": "discrepancia",
+              # E16: el registro existe pero no consta un dato enviado (p. ej. el teléfono): sigue incierta; lo revisa
+              # una persona (y el duplicado sigue bloqueado)
+              "incompleta": "dato_ausente_en_servidor"}.get(r["resultado"], r.get("error"))
     ws.registro.anotar_conciliacion(oid, {"motivo": motivo, **comp})
     return {"operacion": oid, "estado": o["estado"], "cambio": False, "coincidencias": r.get("coincidencias", 0),
-            "motivo": motivo, **comp}
+            "motivo": motivo, **({"folio_candidato": r["folio_candidato"]} if r.get("folio_candidato") else {}), **comp}

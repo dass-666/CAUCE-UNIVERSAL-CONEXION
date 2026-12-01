@@ -849,7 +849,7 @@ class RegistroOperaciones:
             self._recargar()
             o = next((x for x in self.ops if x["id"] == oid), None)
             if o is not None:
-                o["conciliacion"] = {"cuando": _ahora(), **{k: resultado[k] for k in ("motivo", "comprobado", "discrepancias", "no_disponible") if k in resultado}}
+                o["conciliacion"] = {"cuando": _ahora(), **{k: resultado[k] for k in ("motivo", "comprobado", "discrepancias", "no_disponible", "ausentes") if k in resultado}}
                 self._guardar_sin_lanzar()
 
     def confirmar_por_consulta(self, oid: str, folio: str) -> dict:

@@ -255,12 +255,16 @@ def _convertir(fecha: str, hora: str, desde: str, hacia: str) -> Optional[str]:
 
 def comparar_registro(reg: Any, comparar: Optional[dict], esperado: dict, cita: Optional[dict]) -> dict:
     """{comprobado: [...], discrepancias: [...], no_disponible: [...]}: solo nombres de dimensiones, nunca valores. Una
-    dimensión se comprueba cuando HAY dato en los dos lados; si no, se anota «no disponible» (no confirma ni contradice)."""
+    dimensión se comprueba cuando HAY dato en los dos lados. Sin dato de nuestro lado, «no disponible» (no confirma ni
+    contradice). E16: si NOSOTROS enviamos el dato y el registro del servidor no lo trae, «ausentes»: el sistema de
+    destino no guardó un dato que se le envió, así que la operación NO queda completamente verificada."""
     comp = comparar or {}
-    ok, mal, nd = [], [], []
+    ok, mal, nd, aus = [], [], [], []
 
     def juzgar(nombre: str, a: Any, b: Any) -> None:
-        if not a or not b:
+        if a and not b:
+            aus.append(nombre)
+        elif not a or not b:
             nd.append(nombre)
         elif a == b:
             ok.append(nombre)
@@ -301,7 +305,7 @@ def comparar_registro(reg: Any, comparar: Optional[dict], esperado: dict, cita: 
         valido = bool(re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}", inicio))
         juzgar("fecha", pedido[:10] if pedido else None, inicio[:10] if valido else None)
         juzgar("hora", pedido[11:] if pedido else None, inicio[11:] if valido else None)
-    return {"comprobado": ok, "discrepancias": mal, "no_disponible": nd}
+    return {"comprobado": ok, "discrepancias": mal, "no_disponible": nd, "ausentes": aus}
 
 
 def buscar(url_formulario: str, verif: dict, valor: str, token: str, desde: Optional[str] = None,
@@ -337,5 +341,8 @@ def buscar(url_formulario: str, verif: dict, valor: str, token: str, desde: Opti
         comp = comparar_registro(cand[0], verif.get("comparar"), esperado or {}, cita)
         if comp["discrepancias"]:
             return {"resultado": "discrepancia", "coincidencias": 1, **comp}
+        if comp["ausentes"]:
+            # E16: el registro existe pero le falta un dato que se envió: no se da por verificado del todo
+            return {"resultado": "incompleta", "coincidencias": 1, "folio_candidato": f"{verif.get('prefijo_folio') or 'VER'}-{ident}"[:32], **comp}
         return {"resultado": "una", "folio": f"{verif.get('prefijo_folio') or 'VER'}-{ident}"[:32], "coincidencias": 1, **comp}
     return {"resultado": "ninguna" if not cand else "varias", "coincidencias": len(cand)}
