@@ -25,7 +25,7 @@ from ..data_adapter import DataError, columns_of, load_data
 from ..engine import fill_form
 from .. import etapas as ET
 from . import credenciales as CR
-from ..envio import _publica, enviar_protegido, situacion, verificar_operacion
+from ..envio import RedNoFiable, _publica, enviar_protegido, situacion, verificar_operacion
 from .. import modalidades as MOD
 from . import perfiles as PF
 from ..html_analyzer import analyze_html
@@ -563,6 +563,8 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
                                  referencia=prep.get("referencia") or MOD._referencia(ws.rows[ws.fila_rellenada]),
                                  perfil=prep.get("perfil"), comparar=ws.comparar_cita)
         except OperacionBloqueada as exc:
+            raise HTTPException(409, str(exc))
+        except RedNoFiable as exc:
             raise HTTPException(409, str(exc))
         except PermissionError as exc:
             raise HTTPException(403, str(exc))

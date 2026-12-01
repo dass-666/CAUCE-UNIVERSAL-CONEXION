@@ -266,7 +266,9 @@ def _lote(ws: Any, mapping: dict, filas: list[int], delay_ms: Optional[int], for
                 except PermissionError as exc:
                     res["estado"] = "no_enviada"
                     a.resultados.append(res)
-                    parar("envio_rechazado", str(exc)[:300])
+                    # E17c: sin red comprobada y estable el lote se detiene sin enviar; las filas siguen pendientes
+                    from .envio import RedNoFiable
+                    parar("red_no_fiable" if isinstance(exc, RedNoFiable) else "envio_rechazado", str(exc)[:300])
                     break
                 finally:
                     ws.fila_rellenada = None

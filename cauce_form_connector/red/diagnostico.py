@@ -101,6 +101,8 @@ class DiagnosticoRed:
         self.avisos_no_entregados = 0
         self.latidos = 0
         self.ultima_respuesta: Optional[float] = None
+        self._puerta: Optional[dict] = None      # E17c: puerta de envíos externos que da el motor en cada latido
+        self._puerta_en: Optional[float] = None
         self._v: dict[str, Any] = {"motor": MOTOR_NO_CONFIGURADO if cliente is None else MOTOR_NO_DISPONIBLE,
                                    "fase": None, "red": None, "requiere_persona": False, "motivo": None,
                                    "codigo": None, "restaurada": False}
@@ -185,6 +187,27 @@ class DiagnosticoRed:
                     self._envio.release()
 
     # ------------------------------------------------------------------ operación de la persona
+    def puerta_envio_externo(self) -> tuple[bool, str, str]:
+        """E17c: ¿puede EMPEZAR ahora un envío a un portal externo? Se pide un latido en el momento (como mucho
+        AVISO_MAX_S) y solo vale la respuesta del motor a ESE latido: conectividad real, comprobada y estable. Sin motor,
+        sin respuesta o sin la puerta (motor antiguo): no. Devuelve (se_puede, código, texto para la persona)."""
+        if self.c is None:
+            return False, "sin_network_engine", ("Network Engine no está configurado en este Forms: sin conectividad "
+                                                 "comprobada no se envía a portales externos.")
+        t0 = self.reloj()
+        self.latir(espera_max_s=AVISO_MAX_S, obligatorio=True)
+        with self._st:
+            p, en, motor = self._puerta, self._puerta_en, self._v["motor"]
+        if motor != MOTOR_CONECTADO or en is None or en < t0:
+            return False, "motor_no_responde", ("Network Engine no responde: sin conectividad comprobada no se envía a "
+                                                "portales externos.")
+        if p is None:
+            return False, "motor_sin_puerta", ("Este Network Engine no informa si la red está estable: actualícelo "
+                                               "para enviar a portales externos.")
+        if p.get("external_sends_allowed") is True:
+            return True, "ok", ""
+        return False, str(p.get("code") or "red_no_fiable")[:40], str(p.get("text") or "La red no está estable.")[:200]
+
     def operacion_inicio(self) -> bool:
         """Justo ANTES de la acción confirmada. Devuelve si el aviso «en curso» llegó. Espera como mucho AVISO_MAX_S."""
         with self._st:
@@ -330,6 +353,8 @@ class DiagnosticoRed:
         resuelta = (not rh and self._rh_visto_en is not None and self._rh_visto_en == sid)
         with self._st:
             self.ultima_respuesta = self.reloj()
+            self._puerta = v.get("network_gate") if isinstance(v.get("network_gate"), dict) else None
+            self._puerta_en = self.ultima_respuesta
         self._fijar(motor=MOTOR_CONECTADO, fase=v.get("phase") or "incierta",
                     red=(v.get("network") or {}).get("state"), requiere_persona=rh, motivo=v.get("human_reason"),
                     codigo=None, restaurada=bool(v.get("restored")))

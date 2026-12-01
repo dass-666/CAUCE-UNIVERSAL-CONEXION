@@ -54,6 +54,38 @@ LEER_ACUSE_JS = """() => {
 }"""
 
 
+class RedNoFiable(PermissionError):
+    """E17c: envío a un portal externo sin conectividad comprobada y estable. No se consume la aprobación."""
+
+    def __init__(self, codigo: str, mensaje: str):
+        super().__init__(mensaje)
+        self.codigo = codigo
+
+
+def depende_de_internet(url: str) -> bool:
+    """Un portal en este equipo (127.0.0.1, ::1, localhost) o una página sin red (file:, about:) no depende de internet."""
+    u = urlsplit(url or "")
+    if u.scheme not in ("http", "https"):
+        return False
+    host = (u.hostname or "").lower()
+    return not (host in ("localhost", "::1") or host.startswith("127."))
+
+
+def exigir_red(url: str, diagnostico: Any, audit: AuditLog) -> None:
+    """E17c: para cualquier pantalla (Forms, Cola de Monitor, lote automático): un envío externo solo EMPIEZA con la
+    conectividad comprobada y estable que confirma Network Engine en ese momento. Si no, no se toca nada."""
+    if not depende_de_internet(url):
+        return
+    if diagnostico is not None and hasattr(diagnostico, "puerta_envio_externo"):
+        ok, codigo, texto = diagnostico.puerta_envio_externo()
+    else:
+        ok, codigo, texto = False, "sin_network_engine", ("Network Engine no está configurado: sin conectividad comprobada "
+                                                          "no se envía a portales externos.")
+    if not ok:
+        audit.log("envio_bloqueado_red", codigo=codigo)
+        raise RedNoFiable(codigo, texto + " No se ha enviado nada: el expediente sigue preparado y la aprobación vigente.")
+
+
 def _es_local(url: str) -> bool:
     u = urlsplit(url)
     return u.scheme == "http" and u.hostname in _LOCAL
@@ -164,6 +196,7 @@ def enviar_protegido(session: BrowserSession, confirmation_phrase: str, registro
     if api_base and not _es_local(api_base):
         api_base = None                              # nunca se verifica contra un tercero
     token = portal.get("token") if api_base and _TOKEN_RE.match(portal.get("token") or "") else None
+    exigir_red(url_form, diagnostico, audit)          # E17c: antes de consumir la aprobación ni abrir operación
 
     # 2. consumir la aprobación y guardar «en curso» ANTES del clic
     session.observe_submits()
@@ -335,4 +368,4 @@ def verificar_operacion(registro: RegistroOperaciones, oid: str) -> dict[str, An
             "motivo": "portal_sin_constancia" if v["recibido"] is False else f"verificacion_fallida_{v['error']}"}
 
 
-__all__ = ["enviar_protegido", "verificar_acuse", "verificar_operacion", "OperacionBloqueada"]
+__all__ = ["RedNoFiable", "depende_de_internet", "exigir_red", "enviar_protegido", "verificar_acuse", "verificar_operacion", "OperacionBloqueada"]
