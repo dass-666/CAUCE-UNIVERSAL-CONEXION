@@ -46,12 +46,12 @@ class ClienteFalso:
 
 
 def _diag(cliente):
-    import cauce_form_connector.red.diagnostico as D
-    D.INTERVALO_MIN_S = 0.0
     return DiagnosticoRed(cliente, None)
 
 
-def test_puerta_del_diagnostico():
+def test_puerta_del_diagnostico(monkeypatch):
+    import cauce_form_connector.red.diagnostico as D
+    monkeypatch.setattr(D, "INTERVALO_MIN_S", 0.0)    # solo en esta prueba (antes quedaba cambiado para las demás)
     assert _diag(ClienteFalso({"external_sends_allowed": True, "code": "ok"})).puerta_envio_externo()[0] is True
     ok, codigo, texto = _diag(ClienteFalso({"external_sends_allowed": False, "code": "network_recovering",
                                             "text": "La red se está recuperando de un corte."})).puerta_envio_externo()
