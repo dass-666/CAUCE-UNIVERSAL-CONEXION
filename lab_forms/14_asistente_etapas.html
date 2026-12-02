@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Laboratorio 14 · Asistente de varias etapas</title>
+<link rel="stylesheet" href="lab.css">
+<meta name="cauce-portal-laboratorio" content="1">
+<meta name="cauce-acuse-api" content="/api/acuse/">
+</head>
+<body>
+<main>
+  <h1>Laboratorio 14 · Asistente de varias etapas</h1>
+  <p class="nota">Tres etapas con «Anterior» / «Siguiente»; el envío solo existe en la última. Con
+    <code>?captcha=2</code> la segunda etapa muestra una verificación humana simulada. Datos ficticios; no envíe datos reales.</p>
+  <form id="asistente" method="post" action="/tramite" novalidate>
+    <input type="hidden" name="cauce_token_formulario" value="">
+    <p id="indicador">Paso 1 de 3</p>
+    <section data-etapa="1">
+      <h2>Datos del expediente</h2>
+      <div class="fila"><label for="expediente">Número de expediente (ficticio)</label>
+        <input id="expediente" name="expediente" required pattern="EXP-[0-9]{4,8}" placeholder="EXP-0001"></div>
+      <div class="fila"><label for="nombre">Nombre completo</label>
+        <input id="nombre" name="nombre" required autocomplete="name"></div>
+    </section>
+    <section data-etapa="2" hidden>
+      <h2>Contacto</h2>
+      <div class="fila"><label for="correo">Correo electrónico</label>
+        <input id="correo" name="correo" type="email" required></div>
+      <div class="fila"><label for="telefono">Teléfono</label>
+        <input id="telefono" name="telefono" type="tel" required pattern="[0-9 +()-]{8,20}"></div>
+      <div id="hueco-captcha"></div>
+    </section>
+    <section data-etapa="3" hidden>
+      <h2>Trámite</h2>
+      <div class="fila"><label for="tipo">Tipo de trámite</label>
+        <select id="tipo" name="tipo" required><option value="">— elija —</option><option value="alta">Alta</option>
+          <option value="cambio">Cambio de datos</option><option value="baja">Baja</option></select></div>
+      <div class="fila"><label for="observaciones">Observaciones</label>
+        <textarea id="observaciones" name="observaciones" rows="2"></textarea></div>
+    </section>
+    <div id="errores"></div>
+    <button type="button" id="anterior">Anterior</button>
+    <button type="button" id="siguiente">Siguiente</button>
+    <button type="submit" id="enviar">Enviar solicitud</button>
+  </form>
+</main>
+<script src="lab_asistente.js"></script>
+<script>
+(function () {
+  const captchaEn = new URLSearchParams(location.search).get("captcha");
+  labAsistente({ form: "asistente", alMostrar: (n) => {
+    // La verificación humana (simulada, sin red) NO existe en la página hasta llegar a esa etapa. El texto va partido
+    // para que el detector no lo encuentre en el código antes de tiempo.
+    if (captchaEn && n + 1 === +captchaEn && !document.querySelector(".g-recaptcha")) {
+      document.getElementById("hueco-captcha").innerHTML =
+        '<div class="g-recaptcha" data-sitekey="simulado-sin-red">[Casilla «No soy un ' + 'robot» simulada]</div>';
+    }
+  } });
+  labPrepararPortal(document.getElementById("asistente"));
+})();
+</script>
+</body>
+</html>

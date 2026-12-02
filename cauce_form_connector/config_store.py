@@ -41,9 +41,13 @@ class ProfileStore:
     def __init__(self, directory: str | Path = "profiles"):
         self.dir = Path(directory)
 
-    def save(self, name: str, analysis: AnalysisResult, mapping: dict[str, Optional[str]]) -> Path:
+    def save(self, name: str, analysis: AnalysisResult, mapping: dict[str, Optional[str]],
+             etapas: Optional[list] = None) -> Path:
+        """`etapas` (E14, opcional): recorrido por etapas verificado ([{"etapa", "firma", "campos"}]). Con él, la
+        correspondencia puede incluir campos de etapas posteriores, que no existen al abrir el formulario."""
         self.dir.mkdir(parents=True, exist_ok=True)
         fields = analysis.all_fields
+        conocidas = {f.key for f in fields} | {c for e in (etapas or []) for c in e.get("campos", [])}
         profile = {
             "version": PROFILE_VERSION,
             "name": name,
@@ -53,8 +57,11 @@ class ProfileStore:
             "structure_signature": structure_signature(fields),
             "structure_signature_v2": structure_signature_v2(fields),
             "fields": [{k: v for k, v in f.to_dict().items()} for f in fields],
-            "mapping": {k: v for k, v in mapping.items() if k in {f.key for f in fields}},
+            "mapping": {k: v for k, v in mapping.items() if k in conocidas},
         }
+        if etapas:
+            profile["etapas"] = [{"etapa": e.get("etapa"), "firma": e.get("firma"), "campos": list(e.get("campos", []))}
+                                 for e in etapas]
         path = self.dir / f"{_safe_name(name)}.json"
         path.write_text(json.dumps(profile, ensure_ascii=False, indent=2), encoding="utf-8")
         return path
@@ -75,11 +82,17 @@ class ProfileStore:
         return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
     def save_integration(self, name: str, analysis: AnalysisResult, campos: dict[str, str], *,
-                         formulario_id: str, url: str, aprobado_por_ref: str) -> tuple[Path, str]:
+                         formulario_id: str, url: str, aprobado_por_ref: str,
+                         equivalencias: Optional[dict[str, Any]] = None,
+                         formatos_fecha: Optional[dict[str, str]] = None,
+                         formulario_clave: Optional[str] = None) -> tuple[Path, str]:
         """Guarda un perfil APROBADO para el modo de integración. `campos` = {nombre lógico: clave del campo}.
         Lo escribe una persona (o un proceso que ella ejecuta) tras revisar el formulario real: nada se
-        completa con sugerencias. Devuelve (ruta, sha256 del archivo)."""
-        fields = analysis.all_fields
+        completa con sugerencias. Devuelve (ruta, sha256 del archivo).
+
+        E16 · `formulario_clave`: el perfil usa UN solo formulario de la página; la estructura y la firma aprobadas son
+        las de ese formulario (un boletín o un buscador del pie no cuentan ni hacen cambiar la firma)."""
+        fields = [f for f in analysis.all_fields if not formulario_clave or f.form_key == formulario_clave]
         keys = {f.key for f in fields}
         desconocidos = sorted(set(campos.values()) - keys)
         if desconocidos or not campos or len(set(campos.values())) != len(campos):
@@ -96,6 +109,14 @@ class ProfileStore:
             "integracion": {"aprobado": True, "formulario_id": formulario_id, "url": url,
                             "aprobado_por_ref": aprobado_por_ref, "campos": dict(campos)},
         }
+        if formulario_clave:
+            profile["integracion"]["formulario_clave"] = formulario_clave
+        if equivalencias:
+            # Tablas código de Monitor -> valor de opción, aprobadas junto con el perfil: la huella SHA-256 las protege
+            profile["integracion"]["equivalencias"] = equivalencias
+        if formatos_fecha:
+            # Conversiones de fecha (AAAA-MM-DD -> formato del formulario) aprobadas con el perfil: también las cubre la huella
+            profile["integracion"]["formatos_fecha"] = formatos_fecha
         path = self.path_of(name)
         # Bytes explícitos (LF, UTF-8): la huella no debe depender del sistema operativo (en Windows write_text() usa CRLF)
         path.write_bytes((json.dumps(profile, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8"))

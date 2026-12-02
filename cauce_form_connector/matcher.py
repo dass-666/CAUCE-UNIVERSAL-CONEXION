@@ -27,6 +27,8 @@ from .models import FieldDescriptor, Mapping
 AUTO_THRESHOLD = 0.80
 REVIEW_THRESHOLD = 0.50
 AMBIGUITY_MARGIN = 0.05
+# E14: texto fijo con el que se marca una ambigüedad ENTRE CAMPOS (dos campos casan igual de bien con un mismo dato).
+AMBIGUO_TXT = "campo ambiguo"
 
 # (concepto, patrones). El orden importa: lo más específico primero.
 CONCEPTS: list[tuple[str, list[str]]] = [
@@ -96,7 +98,27 @@ def concept_of_text(text: str) -> Optional[str]:
     return None
 
 
+# E16 · prefijo telefónico (código de país) frente al número de teléfono. Un selector de país junto al teléfono
+# («Telephone country code», intl-tel-input, «Lada») NO es el teléfono: escribir ahí el número es un error.
+_PREFIJO_TXT = re.compile(r"country ?code|dial ?code|calling ?code|phone ?code|codigo (de |del )?pais|prefijo|\blada\b|"
+                          r"indicativo|codigo internacional|country ?calling")
+_PREFIJO_OPCION = re.compile(r"\+\s?\d{1,4}\b")
+
+
+def es_prefijo_telefonico(f: FieldDescriptor) -> bool:
+    if (f.autocomplete or "").split()[-1:] == ["tel-country-code"]:
+        return True
+    t = normalize(_split_camel(" ".join([f.label, f.name, f.id, f.placeholder, f.aria_label])))
+    if _PREFIJO_TXT.search(t):
+        return True
+    # lista de países con su prefijo («Mexico +52», «United States+1»): la mayoría de las opciones lo llevan
+    ops = [f"{o.label} {o.value}" for o in (f.options or [])][:300]
+    return len(ops) >= 5 and sum(1 for o in ops if _PREFIJO_OPCION.search(o)) >= 0.6 * len(ops)
+
+
 def field_concept(f: FieldDescriptor) -> tuple[Optional[str], str]:
+    if es_prefijo_telefonico(f):
+        return "prefijo_telefono", "prefijo telefónico (código de país), no el número"
     token = (f.autocomplete or "").split()[-1] if f.autocomplete else ""
     if token in AUTOCOMPLETE_CONCEPTS:
         return AUTOCOMPLETE_CONCEPTS[token], f"autocomplete={token}"
@@ -146,6 +168,13 @@ def score(f: FieldDescriptor, column: str) -> tuple[float, str]:
     return round(sim * 0.85, 3), f"similitud de texto {sim:.0%}"
 
 
+def rivales(f: FieldDescriptor, column: str, confidence: float, otros: list[FieldDescriptor]) -> list[FieldDescriptor]:
+    """Campos de `otros` que casan con `column` igual de bien que `f` (dentro del margen de ambigüedad). Si hay alguno,
+    darle el dato a `f` sería adivinar: lo decide una persona."""
+    return [g for g in otros if g.key != f.key and g.fillable and not g.confirms
+            and score(g, column)[0] >= REVIEW_THRESHOLD and confidence - score(g, column)[0] < AMBIGUITY_MARGIN]
+
+
 def match_fields(fields: list[FieldDescriptor], columns: list[str],
                  resolver: Optional[AmbiguityResolver] = None) -> list[Mapping]:
     candidates = [f for f in fields if f.fillable and not f.confirms]
@@ -169,6 +198,22 @@ def match_fields(fields: list[FieldDescriptor], columns: list[str],
             why += f"; ambiguo con «{others[0][2]}»"
         assigned[fkey] = Mapping(fkey, col, round(s, 3), why, status)
         used_cols.add(col)
+
+    # E14 · ambigüedad ENTRE CAMPOS: un campo que se quedó sin columna y casa con la de otro igual de bien («Teléfono»
+    # y «Teléfono de contacto», «Nombre» en dos secciones). No se elige: los dos quedan en «revisar». La columna sigue
+    # proponiéndose una sola vez (en el primero); el otro queda sin columna y con el motivo.
+    pares = [(f, g) for f in candidates if f.key in assigned
+             for g in rivales(f, assigned[f.key].column, assigned[f.key].confidence,
+                              [c for c in candidates if c.key not in assigned])]
+    for f, g in pares:
+        m = assigned[f.key]
+        if AMBIGUO_TXT not in m.reason:
+            assigned[f.key] = Mapping(f.key, m.column, m.confidence,
+                                      f"{m.reason}; {AMBIGUO_TXT} con el campo «{g.label or g.key}»", "revisar")
+        if g.key not in assigned:
+            assigned[g.key] = Mapping(g.key, None, 0.0,
+                                      f"{AMBIGUO_TXT} con el campo «{f.label or f.key}» para «{m.column}»: decida una "
+                                      "persona cuál lo recibe", "revisar")
 
     by_key = {f.key: f for f in fields}
     out: list[Mapping] = []

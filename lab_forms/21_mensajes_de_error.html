@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Laboratorio 21 · Mensajes de error</title>
+<link rel="stylesheet" href="lab.css">
+<meta name="cauce-portal-laboratorio" content="1">
+<meta name="cauce-acuse-api" content="/api/acuse/">
+</head>
+<body>
+<main>
+  <h1>Laboratorio 21 · Mensajes de error</h1>
+  <p class="nota">Errores del formulario (aviso general al salir del expediente si empieza por EXP-0000) y del
+    «servidor» de laboratorio tras enviar (validación rechazada, error interno, sesión caducada): los provoca el portal
+    ficticio con <code>/_lab/fallo</code>. Datos ficticios; no envíe datos reales.</p>
+  <div id="aviso-general" class="error" role="alert" hidden></div>
+  <form id="tramite" method="post" action="/tramite">
+    <input type="hidden" name="cauce_token_formulario" value="">
+    <div class="fila"><label for="expediente">Número de expediente (ficticio)</label>
+      <input id="expediente" name="expediente" required pattern="EXP-[0-9]{4,8}" placeholder="EXP-0001"></div>
+    <div class="fila"><label for="nombre">Nombre completo</label><input id="nombre" name="nombre" required autocomplete="name"></div>
+    <div class="fila"><label for="correo">Correo electrónico</label><input id="correo" name="correo" type="email" required></div>
+    <button type="submit">Enviar trámite</button>
+  </form>
+</main>
+<script src="lab_asistente.js"></script>
+<script>
+(function () {
+  const form = document.getElementById("tramite"), aviso = document.getElementById("aviso-general");
+  form.expediente.addEventListener("blur", () => {
+    const mal = /^EXP-0000/.test(form.expediente.value);
+    aviso.hidden = !mal;
+    aviso.textContent = mal ? "Ese expediente no existe en el laboratorio: revise el número" : "";
+  });
+  form.addEventListener("submit", (ev) => {
+    if (!aviso.hidden) { ev.preventDefault(); return; }
+    labEnviar(ev, form);
+  });
+  labPrepararPortal(form);
+})();
+</script>
+</body>
+</html>

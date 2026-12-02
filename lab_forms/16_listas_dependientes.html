@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Laboratorio 16 · Listas dependientes</title>
+<link rel="stylesheet" href="lab.css">
+</head>
+<body>
+<main>
+  <h1>Laboratorio 16 · Listas dependientes</h1>
+  <p class="nota">La lista de municipios se carga DESPUÉS de elegir la provincia, con retardo (<code>?retardo=ms</code>,
+    900 por defecto). Con <code>?indicador=no</code> la lista no avisa de que está cargando. La provincia «Isla Quieta»
+    no tiene municipios. Lugares inventados; no envíe datos reales.</p>
+  <form id="domicilio">
+    <div class="fila"><label for="provincia">Provincia</label>
+      <select id="provincia" name="provincia" required><option value="">— Seleccione —</option>
+        <option value="VL">Valdeluna</option><option value="SB">Sierra Brava</option><option value="IQ">Isla Quieta</option></select></div>
+    <div class="fila"><label for="municipio">Municipio</label>
+      <select id="municipio" name="municipio" required disabled><option value="">— Elija antes la provincia —</option></select></div>
+    <div class="fila"><label for="calle">Calle y número</label><input id="calle" name="calle" required></div>
+    <button type="submit">Enviar solicitud</button>
+  </form>
+</main>
+<script>
+(function () {
+  const q = new URLSearchParams(location.search);
+  const retardo = Math.min(+(q.get("retardo") || 900), 20000), indicador = q.get("indicador") !== "no";
+  const MUNICIPIOS = { VL: [["VL01", "Aldea del Río"], ["VL02", "Puente Claro"], ["VL03", "Monteverde de Luna"]],
+                       SB: [["SB01", "Peña Alta"], ["SB02", "Valle Hondo"]], IQ: [] };
+  const prov = document.getElementById("provincia"), mun = document.getElementById("municipio");
+  let turno = 0;
+  prov.addEventListener("change", () => {
+    const mio = ++turno, lista = MUNICIPIOS[prov.value] || [];
+    mun.disabled = true;
+    if (indicador) { mun.setAttribute("aria-busy", "true"); mun.innerHTML = '<option value="">Cargando…</option>'; }
+    setTimeout(() => {
+      if (mio !== turno) return;
+      mun.removeAttribute("aria-busy");
+      mun.innerHTML = lista.length
+        ? '<option value="">— Seleccione —</option>' + lista.map(([v, t]) => `<option value="${v}">${t}</option>`).join("")
+        : '<option value="">(sin municipios disponibles)</option>';
+      mun.disabled = !lista.length;
+    }, retardo);
+  });
+  const form = document.getElementById("domicilio");
+  form.addEventListener("submit", (e) => { e.preventDefault(); document.body.dataset.enviado = "si";
+    form.insertAdjacentHTML("afterend", '<p id="ok">Solicitud enviada (laboratorio).</p>'); });
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Laboratorio 17 · Validaciones dinámicas</title>
+<link rel="stylesheet" href="lab.css">
+</head>
+<body>
+<main>
+  <h1>Laboratorio 17 · Validaciones dinámicas</h1>
+  <p class="nota">Dos validaciones hechas con JavaScript: al SALIR del campo (correo del dominio de laboratorio, código
+    postal de 5 cifras) y al pulsar «Siguiente» (mayoría de edad). Datos ficticios; no envíe datos reales.</p>
+  <form id="validado" novalidate>
+    <p id="indicador">Paso 1 de 2</p>
+    <section data-etapa="1">
+      <div class="fila"><label for="correo">Correo electrónico</label>
+        <input id="correo" name="correo" type="text" required aria-describedby="err-correo">
+        <span class="error" id="err-correo" role="alert" hidden></span></div>
+      <div class="fila"><label for="codigo_postal">Código postal</label>
+        <input id="codigo_postal" name="codigo_postal" inputmode="numeric" required aria-describedby="err-codigo_postal">
+        <span class="error" id="err-codigo_postal" role="alert" hidden></span></div>
+      <div class="fila"><label for="edad">Edad</label><input id="edad" name="edad" type="number" min="0" max="120" required></div>
+    </section>
+    <section data-etapa="2" hidden>
+      <div class="fila"><label for="comentarios">Comentarios</label><textarea id="comentarios" name="comentarios" rows="2"></textarea></div>
+    </section>
+    <div id="errores"></div>
+    <button type="button" id="anterior">Anterior</button>
+    <button type="button" id="siguiente">Siguiente</button>
+    <button type="submit" id="enviar">Enviar solicitud</button>
+  </form>
+</main>
+<script src="lab_asistente.js"></script>
+<script>
+(function () {
+  const reglas = { correo: [/^[^@\s]+@example\.test$/i, "El correo debe ser del dominio de laboratorio example.test"],
+                   codigo_postal: [/^\d{5}$/, "El código postal debe tener 5 cifras"] };
+  Object.entries(reglas).forEach(([id, [re, texto]]) => {
+    const el = document.getElementById(id), err = document.getElementById("err-" + id);
+    el.addEventListener("blur", () => {          // validación al SALIR del campo
+      const mal = el.value !== "" && !re.test(el.value);
+      err.hidden = !mal; err.textContent = mal ? texto : "";
+      if (mal) { el.setAttribute("aria-invalid", "true"); el.dataset.errorPropio = "1"; }
+      else { el.removeAttribute("aria-invalid"); delete el.dataset.errorPropio; }
+    });
+  });
+  labAsistente({ form: "validado", validar: (n, form) => {      // validación al pulsar «Siguiente»
+    const out = [];
+    if (n === 0) {
+      if (form.querySelector("[data-error-propio]")) out.push("Corrija los campos marcados antes de continuar");
+      if (form.edad.value !== "" && +form.edad.value < 18) out.push("Debe ser mayor de edad para este trámite");
+    }
+    return out;
+  } });
+})();
+</script>
+</body>
+</html>

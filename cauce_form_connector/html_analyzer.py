@@ -130,10 +130,24 @@ def _describe(el: Tag, ctx: _Ctx) -> dict[str, Any]:
         d["options"] = [{"value": o.get("value", _clean(o.get_text())), "label": _clean(o.get_text()),
                          "selected": o.has_attr("selected")} for o in el.find_all("option")]
     if typ == "radio":
+        # E15: la leyenda del <fieldset> solo es la pregunta del grupo si el fieldset contiene ÚNICAMENTE ese grupo de
+        # radios; si agrupa más controles («More Options»), no lo describe y el rótulo sale de las opciones.
         fs = el.find_parent("fieldset")
         lg = fs.find("legend") if fs else None
-        d["group_label"] = _clean(lg.get_text(" ")) if lg else ""
+        nombre = el.get("name")
+        exclusivo = bool(fs) and all(c.name == "input" and (c.get("type") or "").lower() == "radio" and c.get("name") == nombre
+                                     for c in fs.find_all(["input", "select", "textarea"])
+                                     if (c.get("type") or "").lower() != "hidden")
+        d["group_label"] = _clean(lg.get_text(" ")) if lg and exclusivo else ""
     return d
+
+
+def _texto_visible(soup) -> str:
+    import copy
+    s = copy.copy(soup)
+    for t in s(["script", "style", "noscript", "template"]):
+        t.decompose()
+    return s.get_text(" ").lower()
 
 
 def analyze_html(html: str) -> AnalysisResult:
@@ -159,7 +173,8 @@ def analyze_html(html: str) -> AnalysisResult:
     raw["signals"] = {
         "captcha_iframe": bool(re.search(r"<iframe[^>]+(recaptcha|hcaptcha|turnstile|captcha)", low)),
         "captcha_widget": bool(soup.select(".g-recaptcha, .h-captcha, .cf-turnstile, [data-sitekey]")),
-        "captcha_text": bool(re.search(r"no soy un robot|i'm not a robot|verify you are human", low)),
+        # E15: el texto visible, sin scripts ni estilos (las traducciones incrustadas no son un CAPTCHA)
+        "captcha_text": bool(re.search(r"no soy un robot|i'm not a robot|verify you are human", _texto_visible(soup))),
         "meta_no_automation": bool(meta and re.search("none|deny|human", meta.get("content", ""), re.I)),
         "human_only_markers": len(soup.select("[data-human-only]")),
     }

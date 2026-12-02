@@ -14,7 +14,7 @@ TEXT_TYPES = {
     "text", "email", "tel", "password", "search", "url", "number", "textarea", "",
 }
 # Controles que NO reciben texto y usan su mecanismo normal de interacción.
-CHOICE_TYPES = {"select", "select-multiple", "checkbox", "radio"}
+CHOICE_TYPES = {"select", "select-multiple", "checkbox", "radio", "custom-select"}  # custom-select: lista hecha con JavaScript
 DATE_TYPES = {"date", "datetime-local", "month", "week", "time", "color", "range"}
 SKIP_TYPES = {"hidden", "submit", "button", "reset", "image", "file"}
 
@@ -55,6 +55,14 @@ class FieldDescriptor:
     form_key: str = ""
     confirms: str = ""            # key del campo que este campo confirma (email2 -> email)
     blocks_paste: bool = False    # el campo tiene onpaste (solo informativo)
+    format_hint: str = ""         # pistas de formato de la página (data-date-format, máscara, ayuda); no entra en la firma
+    # E15: por qué se considera obligatorio aunque la página no use `required` («asterisco», «clase», «aria»,
+    # «validacion» tras un intento). No entra en la firma: los perfiles aprobados no cambian por detectarlo mejor.
+    obligatorio_por: str = ""
+
+    @property
+    def obligatorio(self) -> bool:
+        return self.required or bool(self.obligatorio_por)
 
     @property
     def is_text(self) -> bool:
@@ -85,6 +93,9 @@ class FormDescriptor:
     method: str = "get"
     fields: list[FieldDescriptor] = field(default_factory=list)
     submit_buttons: list[str] = field(default_factory=list)  # textos de botones de envío
+    visible: bool = True               # E15: False si el formulario está oculto (pestaña o panel sin abrir)
+    action_url: str = ""               # E15: destino de envío resuelto (absoluto) por el navegador
+    destino_restringido: str = ""      # E15: motivo si el destino no admite operar (no registrado / robots.txt)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -92,6 +103,7 @@ class FormDescriptor:
             "action": self.action, "method": self.method,
             "fields": [f.to_dict() for f in self.fields],
             "submit_buttons": list(self.submit_buttons),
+            "visible": self.visible, "action_url": self.action_url, "destino_restringido": self.destino_restringido,
         }
 
 
@@ -114,6 +126,8 @@ class AnalysisResult:
     safety: SafetyReport = field(default_factory=SafetyReport)
     engine: str = "static"         # static | browser
     warnings: list[str] = field(default_factory=list)
+    escrituras_vistas: list[str] = field(default_factory=list)   # E15: rutas POST que la página intentó (sin cuerpo)
+    ventana: Optional[dict] = None                                # E15: ventana emergente encima al analizar
 
     @property
     def all_fields(self) -> list[FieldDescriptor]:
@@ -123,7 +137,8 @@ class AnalysisResult:
         return {
             "source": self.source, "source_label": self.source_label, "engine": self.engine,
             "forms": [f.to_dict() for f in self.forms], "safety": self.safety.to_dict(),
-            "warnings": list(self.warnings),
+            "warnings": list(self.warnings), "escrituras_vistas": list(self.escrituras_vistas),
+            "ventana": self.ventana,
         }
 
 
@@ -156,6 +171,7 @@ class FieldResult:
     page_error: str = ""     # mensaje de error visible que la página asoció al campo
     detail: str = ""
     discovered_late: bool = False
+    focus_retries: int = 0   # veces que se reescribió el campo porque la página perdió el foco al teclear
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

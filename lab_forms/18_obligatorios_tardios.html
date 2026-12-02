@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Laboratorio 18 · Obligatorios que aparecen después</title>
+<link rel="stylesheet" href="lab.css">
+</head>
+<body>
+<main>
+  <h1>Laboratorio 18 · Obligatorios que aparecen después</h1>
+  <p class="nota">Un campo obligatorio aparece tras una VALIDACIÓN (los menores necesitan tutor: aparece al pulsar
+    «Siguiente») y otro tras una ETAPA (el número de socio solo existe en la segunda). Datos ficticios; no envíe datos reales.</p>
+  <form id="tardios" novalidate>
+    <p id="indicador">Paso 1 de 2</p>
+    <section data-etapa="1">
+      <div class="fila"><label for="nombre">Nombre completo</label><input id="nombre" name="nombre" required autocomplete="name"></div>
+      <div class="fila"><label for="edad">Edad</label><input id="edad" name="edad" type="number" min="0" max="120" required></div>
+      <div id="bloque-tutor"></div>
+    </section>
+    <section data-etapa="2" hidden><div id="bloque-socio"></div></section>
+    <div id="errores"></div>
+    <button type="button" id="anterior">Anterior</button>
+    <button type="button" id="siguiente">Siguiente</button>
+    <button type="submit" id="enviar">Enviar solicitud</button>
+  </form>
+</main>
+<script src="lab_asistente.js"></script>
+<script>
+(function () {
+  labAsistente({ form: "tardios",
+    validar: (n, form) => {
+      if (n !== 0 || form.edad.value === "" || +form.edad.value >= 18 || document.getElementById("tutor_nombre")) return [];
+      document.getElementById("bloque-tutor").innerHTML = '<div class="fila"><label for="tutor_nombre">Nombre del tutor legal</label>' +
+        '<input id="tutor_nombre" name="tutor_nombre" required></div>';
+      return ["Los menores de edad necesitan un tutor: complete el campo nuevo"];
+    },
+    antesDeAvanzar: (n) => {
+      if (n === 0) {
+        document.getElementById("bloque-socio").innerHTML = '<div class="fila"><label for="numero_socio">Número de socio del club (ficticio)</label>' +
+          '<input id="numero_socio" name="numero_socio" required pattern="SOC-[0-9]{4}" placeholder="SOC-0001"></div>';
+      }
+    } });
+})();
+</script>
+</body>
+</html>

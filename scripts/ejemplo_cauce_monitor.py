@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import secrets
 import socket
 import subprocess
 import sys
@@ -63,11 +64,13 @@ def main() -> int:
     if args.no_interactivo:
         env.setdefault("CAUCE_HEADLESS", "1")
     env.setdefault("CAUCE_AUDIT_PATH", str(ROOT / "evidence" / "out" / "ejemplo_monitor_audit.jsonl"))
+    # Testigo de la interfaz: sin él la API local no acepta acciones que cambian estado (datos, relleno, envío…).
+    sesion = env.setdefault("CAUCE_FORMS_SESION", secrets.token_urlsafe(24))
     conector = subprocess.Popen(
         [sys.executable, "-m", "cauce_form_connector.web.app", "--no-open", "--port", str(port)],
         cwd=ROOT, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     base = f"http://127.0.0.1:{port}"
-    c = httpx.Client(base_url=base, timeout=120)
+    c = httpx.Client(base_url=base, timeout=120, headers={"X-Cauce-Sesion": sesion})
     try:
         for _ in range(200):
             try:

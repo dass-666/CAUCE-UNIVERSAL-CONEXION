@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Laboratorio 20 · Navegación hacia atrás</title>
+<link rel="stylesheet" href="lab.css">
+</head>
+<body>
+<main>
+  <h1>Laboratorio 20 · Navegación hacia atrás</h1>
+  <p class="nota">Al pulsar «Anterior» la etapa conserva sus valores; con <code>?volver=pierde</code> los borra (como un
+    portal que vuelve a pintar la etapa vacía). Datos ficticios; no envíe datos reales.</p>
+  <form id="atras" novalidate>
+    <p id="indicador">Paso 1 de 2</p>
+    <section data-etapa="1">
+      <div class="fila"><label for="nombre">Nombre completo</label><input id="nombre" name="nombre" required autocomplete="name"></div>
+      <div class="fila"><label for="correo">Correo electrónico</label><input id="correo" name="correo" type="email" required></div>
+      <div class="fila"><label for="tipo">Tipo de trámite</label>
+        <select id="tipo" name="tipo" required><option value="">— elija —</option><option value="alta">Alta</option><option value="baja">Baja</option></select></div>
+    </section>
+    <section data-etapa="2" hidden>
+      <div class="fila"><label for="telefono">Teléfono</label><input id="telefono" name="telefono" type="tel" required></div>
+    </section>
+    <div id="errores"></div>
+    <button type="button" id="anterior">Anterior</button>
+    <button type="button" id="siguiente">Siguiente</button>
+    <button type="submit" id="enviar">Enviar solicitud</button>
+  </form>
+</main>
+<script src="lab_asistente.js"></script>
+<script>
+(function () {
+  const pierde = new URLSearchParams(location.search).get("volver") === "pierde";
+  labAsistente({ form: "atras", alVolver: (n, form) => {
+    if (!pierde) return;
+    form.querySelectorAll("section[data-etapa]")[n].querySelectorAll("input,select,textarea").forEach((el) => { el.value = ""; });
+  } });
+})();
+</script>
+</body>
+</html>

@@ -37,7 +37,7 @@ def live(tmp_path_factory):
 
 
 def test_api_full_flow(live):
-    c = httpx.Client(base_url=live["base"], timeout=60)
+    c = httpx.Client(base_url=live["base"], timeout=60, headers={"X-Cauce-Sesion": live["app"].state.ws.sesion})
     assert "03_validaciones.html" in c.get("/api/lab").json()
     r = c.post("/api/data", files={"file": ("p.xlsx", (DATA / "personas_ficticias.xlsx").read_bytes())})
     assert r.status_code == 200 and r.json()["rows"] == 2
@@ -62,8 +62,9 @@ def test_api_full_flow(live):
 
 def test_api_rejects_unauthorized_urls(live):
     c = httpx.Client(base_url=live["base"], timeout=30)
-    r = c.post("/api/analyze", json={"mode": "url", "url": "https://www.ejemplo-tercero.com/form", "authorized": True})
-    assert r.status_code == 403 and "lista de permitidos" in r.json()["detail"]
+    r = c.post("/api/analyze", json={"mode": "url", "url": "https://www.ejemplo-tercero.invalid/form", "authorized": True})
+    # E15: sin registro solo se analiza una página pública cuyo robots.txt lo admita; si no se puede saber, no
+    assert r.status_code == 403 and "No se analiza" in r.json()["detail"]
     r = c.post("/api/analyze", json={"mode": "lab", "lab": "../../secreto.html"})
     assert r.status_code == 404
 
@@ -93,7 +94,7 @@ def test_ui_end_to_end(live, tmp_path):
         kw = {"executable_path": os.environ["CAUCE_BROWSER_PATH"]} if os.environ.get("CAUCE_BROWSER_PATH") else {}
         b = p.chromium.launch(**kw)
         pg = b.new_page(viewport={"width": 1280, "height": 900})
-        pg.goto(live["base"] + "/")
+        pg.goto(live["base"] + "/#sesion=" + live["app"].state.ws.sesion)
         pg.select_option("#lab-sel", "02_dinamico.html")
         pg.set_input_files("#data-file", str(DATA / "personas_ficticias.csv"))
         pg.wait_for_selector("#datos-msg.ok")
@@ -134,7 +135,7 @@ def test_ui_escapes_labels_from_imported_html(live):
         kw = {"executable_path": os.environ["CAUCE_BROWSER_PATH"]} if os.environ.get("CAUCE_BROWSER_PATH") else {}
         b = p.chromium.launch(**kw)
         pg = b.new_page()
-        pg.goto(base + "/")
+        pg.goto(base + "/#sesion=" + __import__("os").environ["CAUCE_FORMS_SESION"])   # la interfaz se abre con su testigo, como hace `main()`
         pg.click('[data-tab="html"]')
         pg.fill("#html-in", evil)
         pg.click("#btn-analizar")

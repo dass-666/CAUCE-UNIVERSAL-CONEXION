@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Laboratorio 15 · Campos condicionales</title>
+<link rel="stylesheet" href="lab.css">
+</head>
+<body>
+<main>
+  <h1>Laboratorio 15 · Campos condicionales</h1>
+  <p class="nota">Los campos aparecen según el valor de otros: el tipo de solicitante decide el bloque, y una casilla
+    hace aparecer un campo obligatorio. Datos ficticios; no envíe datos reales.</p>
+  <form id="condicional">
+    <div class="fila"><label for="tipo_solicitante">Tipo de solicitante</label>
+      <select id="tipo_solicitante" name="tipo_solicitante" required><option value="">— Seleccione —</option>
+        <option value="persona">Persona física</option><option value="empresa">Empresa</option></select></div>
+    <div class="fila"><label for="correo">Correo de contacto</label>
+      <input id="correo" name="correo" type="email" required></div>
+    <div id="bloque"></div>
+    <button type="submit">Enviar solicitud</button>
+  </form>
+</main>
+<script>
+(function () {
+  const form = document.getElementById("condicional"), bloque = document.getElementById("bloque");
+  const fila = (id, etiqueta, attrs) =>
+    `<div class="fila"><label for="${id}">${etiqueta}</label><input id="${id}" name="${id}" ${attrs || ""}></div>`;
+  document.getElementById("tipo_solicitante").addEventListener("change", (e) => {
+    const v = e.target.value;
+    setTimeout(() => {                      // como si se consultara al servidor
+      if (v === "persona") {
+        bloque.innerHTML = fila("nombre", "Nombre", "required") + fila("apellidos", "Apellidos", "required");
+      } else if (v === "empresa") {
+        bloque.innerHTML = fila("razon_social", "Razón social", "required") +
+          '<div class="fila"><label><input type="checkbox" id="tiene_representante" name="tiene_representante" value="si"> Actúa mediante representante</label></div>' +
+          '<div id="bloque-representante"></div>';
+      } else {
+        bloque.innerHTML = "";
+      }
+    }, 200);
+  });
+  bloque.addEventListener("change", (e) => {
+    if (e.target.id !== "tiene_representante") return;
+    document.getElementById("bloque-representante").innerHTML = e.target.checked
+      ? fila("representante", "Nombre del representante", "required") : "";
+  });
+  form.addEventListener("submit", (e) => { e.preventDefault(); document.body.dataset.enviado = "si";
+    form.insertAdjacentHTML("afterend", '<p id="ok">Solicitud enviada (laboratorio).</p>'); });
+})();
+</script>
+</body>
+</html>

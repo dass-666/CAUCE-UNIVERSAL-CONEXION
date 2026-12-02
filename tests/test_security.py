@@ -98,6 +98,9 @@ def test_file_urls_limited_to_html():
     assert guard("http://127.0.0.1/x") and not guard("https://tercero.example/x") and not guard("file:///etc/passwd")
 
 
+_SESION = [""]
+
+
 @pytest.fixture(scope="module")
 def app_server(tmp_path_factory):
     import os
@@ -108,7 +111,9 @@ def app_server(tmp_path_factory):
     os.environ["CAUCE_PROFILES_DIR"] = str(tmp / "profiles")
     from cauce_form_connector.web.app import create_app
     port = _free_port()
-    server = uvicorn.Server(uvicorn.Config(create_app(), host="127.0.0.1", port=port, log_level="warning"))
+    app = create_app()
+    _SESION[0] = app.state.ws.sesion
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
     t = threading.Thread(target=server.run, daemon=True)
     t.start()
     base = f"http://127.0.0.1:{port}"
@@ -139,7 +144,8 @@ def test_screenshot_not_persisted_and_close_discards_data(app_server):
     assert c.post("/api/data", files={"file": ("p.json", data.read_bytes())}).status_code == 200
     assert c.post("/api/analyze", json={"mode": "lab", "lab": "01_tradicional.html"}).status_code == 200
     before = set(Path(".").rglob("*.png"))
-    r = c.get("/api/screenshot")
+    assert c.get("/api/screenshot").status_code == 403          # sin el testigo de la interfaz, no hay captura
+    r = c.get("/api/screenshot", headers={"X-Cauce-Sesion": _SESION[0]})
     assert r.headers["content-type"] == "image/png" and r.headers["cache-control"] == "no-store"
     assert set(Path(".").rglob("*.png")) == before, "la captura no debe guardarse en disco"
     assert c.get("/api/status").json()["rows"] == 2

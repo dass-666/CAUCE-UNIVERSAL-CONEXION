@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Laboratorio 19 · Estructura que cambia entre etapas</title>
+<link rel="stylesheet" href="lab.css">
+</head>
+<body>
+<main>
+  <h1>Laboratorio 19 · Estructura que cambia entre etapas</h1>
+  <p class="nota">La segunda etapa se construye según lo elegido en la primera, con identificadores y nombres distintos
+    para cada caso. Datos ficticios; no envíe datos reales.</p>
+  <form id="variable" novalidate>
+    <p id="indicador">Paso 1 de 3</p>
+    <section data-etapa="1">
+      <div class="fila"><label for="tipo_solicitante">Tipo de solicitante</label>
+        <select id="tipo_solicitante" name="tipo_solicitante" required><option value="">— Seleccione —</option>
+          <option value="persona">Persona física</option><option value="empresa">Empresa</option></select></div>
+    </section>
+    <section data-etapa="2" hidden><div id="bloque"></div></section>
+    <section data-etapa="3" hidden>
+      <div class="fila"><label for="correo">Correo de contacto</label><input id="correo" name="correo" type="email" required></div>
+    </section>
+    <div id="errores"></div>
+    <button type="button" id="anterior">Anterior</button>
+    <button type="button" id="siguiente">Siguiente</button>
+    <button type="submit" id="enviar">Enviar solicitud</button>
+  </form>
+</main>
+<script src="lab_asistente.js"></script>
+<script>
+(function () {
+  const fila = (id, etiqueta) =>
+    `<div class="fila"><label for="${id}">${etiqueta}</label><input id="${id}" name="${id}" required></div>`;
+  labAsistente({ form: "variable", antesDeAvanzar: (n, form) => {
+    if (n !== 0) return;
+    document.getElementById("bloque").innerHTML = form.tipo_solicitante.value === "persona"
+      ? fila("p_nombre", "Nombre") + fila("p_apellidos", "Apellidos")
+      : fila("e_razon_social", "Razón social") + fila("e_cif", "CIF (ficticio)") + fila("e_persona_contacto", "Persona de contacto");
+  } });
+})();
+</script>
+</body>
+</html>

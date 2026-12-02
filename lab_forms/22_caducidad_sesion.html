@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Laboratorio 22 · Caducidad de sesión</title>
+<link rel="stylesheet" href="lab.css">
+</head>
+<body>
+<main>
+  <h1>Laboratorio 22 · Caducidad de sesión</h1>
+  <p class="nota">La sesión de laboratorio caduca a los N segundos (<code>?ttl=N</code>, 900 por defecto). Al caducar se
+    muestra el aviso y el formulario se desactiva; con <code>?modo=redirige</code> la página vuelve al inicio.
+    Datos ficticios; no envíe datos reales.</p>
+  <div id="contenido">
+  <form id="consesion" novalidate>
+    <p id="indicador">Paso 1 de 2</p>
+    <section data-etapa="1">
+      <div class="fila"><label for="nombre">Nombre completo</label><input id="nombre" name="nombre" required autocomplete="name"></div>
+    </section>
+    <section data-etapa="2" hidden>
+      <div class="fila"><label for="correo">Correo electrónico</label><input id="correo" name="correo" type="email" required></div>
+    </section>
+    <div id="errores"></div>
+    <button type="button" id="anterior">Anterior</button>
+    <button type="button" id="siguiente">Siguiente</button>
+    <button type="submit" id="enviar">Enviar solicitud</button>
+  </form>
+  </div>
+</main>
+<script src="lab_asistente.js"></script>
+<script>
+(function () {
+  const q = new URLSearchParams(location.search);
+  if (q.get("caducada") === "1") {            // página de «inicio» tras la redirección: ya no hay formulario
+    document.getElementById("contenido").innerHTML =
+      '<p id="sesion-caducada" class="error" role="alert">Sesión caducada. Vuelva a iniciar el trámite.</p>' +
+      '<p><a href="22_caducidad_sesion.html">Volver al inicio</a></p>';
+    return;
+  }
+  const ttl = Math.max(+(q.get("ttl") || 900), 0.2) * 1000, t0 = Date.now();
+  labAsistente({ form: "consesion" });
+  const reloj = setInterval(() => {
+    if (Date.now() - t0 < ttl) return;
+    clearInterval(reloj);
+    if (q.get("modo") === "redirige") { location.href = "22_caducidad_sesion.html?caducada=1"; return; }
+    const form = document.getElementById("consesion");
+    form.querySelectorAll("input,select,textarea,button").forEach((el) => { el.disabled = true; });
+    form.insertAdjacentHTML("beforebegin",
+      '<p id="sesion-caducada" class="error" role="alert">Su sesión ha caducado por inactividad. Vuelva a iniciar el trámite.</p>');
+  }, 100);
+})();
+</script>
+</body>
+</html>
