@@ -1,6 +1,6 @@
 """Cliente mínimo de Cauce Network Engine para Forms (credencial ``session``; solo biblioteca estándar).
 
-COPIA REDUCIDA Y FIJADA de Network Engine RC3 (ver ``red/PIN.txt``): ``cauce/client.py`` (``CauceAPIError``,
+COPIA REDUCIDA Y FIJADA del contrato vigente de Network Engine (E30: main e0ddbbb; ver ``red/PIN.txt``): ``cauce/client.py`` (``CauceAPIError``,
 ``CauceClient._call`` y ``CauceSessionClient``) y ``cauce/secrets_store.py`` (solo LECTURA de secretos).
 
 Por qué copia y no dependencia: Network Engine no publica un paquete solo-cliente; instalarlo entero dentro de Forms
@@ -24,7 +24,7 @@ import urllib.error
 import urllib.request
 from typing import Any, Optional
 
-# Copia literal de cauce.DEFAULT_API_PORT en Network Engine RC3 (f93dd58).
+# Copia literal de cauce.DEFAULT_API_PORT de Network Engine (igual desde RC3 f93dd58 hasta el vigente e0ddbbb).
 DEFAULT_API_PORT = 8780
 API = "/api/v1"
 

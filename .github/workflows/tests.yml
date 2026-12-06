@@ -11,30 +11,22 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      # Copia de SOLO LECTURA del contrato de Cauce Monitor (commit fijado) para la prueba cruzada
+      # E30: Monitor y Network Engine del CONTRATO VIGENTE (combinación del manifiesto de distribución de NE,
+      # scripts/distribucion/manifiesto.json). Historia completa (fetch-depth 0): las pruebas comprueban con
+      # «git merge-base --is-ancestor» que el motor es el vigente o posterior.
       - uses: actions/checkout@v4
         with:
           repository: dass-666/Cauce-monitor-engine
-          ref: 9e7f88dd19f3e3bbf5c0c1e4476afbd2ca3bf76a
-          path: monitor-contrato
-      # Network Engine RC3 de SOLO LECTURA (commit fijado) para las pruebas de integración nativa
+          ref: 336bd5a4ac512a497063d29fde19f94243b658e8
+          path: monitor-vigente
+          persist-credentials: false
       - uses: actions/checkout@v4
         with:
           repository: dass-666/cauce-network-engine
-          ref: f93dd58eeddc1cc3032711bb0b6e378708063d41
-          path: ne-rc3
-      # Network Engine E10 (PR #16, laboratorio) de SOLO LECTURA: contrato local_review y revisiones (tests/test_red_ne_e10.py)
-      - uses: actions/checkout@v4
-        with:
-          repository: dass-666/cauce-network-engine
-          ref: 4f223a7d366a362fbdd64db4ae9a94bf2b63e414
-          path: ne-e10
-      # Cauce Monitor 7b92446 de SOLO LECTURA: su lectura de red y su centro de revisiones (tests/test_compat_monitor.py)
-      - uses: actions/checkout@v4
-        with:
-          repository: dass-666/Cauce-monitor-engine
-          ref: 7b92446e884239b52c1253d57ee97d244fe4067b
-          path: monitor-rc3
+          ref: e0ddbbb6d848888b481ed72896448bb8c885d075
+          path: ne-vigente
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -48,22 +40,63 @@ jobs:
       - run: python -m pytest -q -rs
         env:
           CAUCE_EVIDENCE_DIR: evidence/out
-          MONITOR_REPO: ${{ github.workspace }}/monitor-contrato
-          CAUCE_NE_REPO: ${{ github.workspace }}/ne-rc3
-          CAUCE_NE_E10_REPO: ${{ github.workspace }}/ne-e10
-          CAUCE_MONITOR_REPO: ${{ github.workspace }}/monitor-rc3
+          MONITOR_REPO: ${{ github.workspace }}/monitor-vigente
+          CAUCE_NE_REPO: ${{ github.workspace }}/ne-vigente
+          CAUCE_MONITOR_REPO: ${{ github.workspace }}/monitor-vigente
       - run: python scripts/demo_lab.py
       - run: python scripts/ejemplo_cauce_monitor.py --no-interactivo
       - run: python scripts/recorrido_ui.py --headless
       # Analizador de formularios externos sobre un formulario de laboratorio local (solo lectura)
       - run: python -m cauce_form_connector analizar-formulario --html lab_forms/06_cita_monitor.html --expediente sample_data/expediente_monitor_sintetico.json --salida evidence/out/analisis_lab06
       # Jornada corta de laboratorio (procesos reales, portal ficticio, red simulada), en Linux y Windows (A7 de E10)
-      - run: python -m pip install psutil && python scripts/jornada_laboratorio.py --ne-repo ne-rc3 --expedientes 6 --salida evidence/out/jornada-ci
+      - run: python -m pip install psutil && python scripts/jornada_laboratorio.py --ne-repo ne-vigente --expedientes 6 --salida evidence/out/jornada-ci
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: evidencia-${{ matrix.os }}
           path: evidence/out
+
+  # E30 · T3: ¿la punta de NE main y de Monitor master sigue siendo compatible con este Forms? Las pruebas de
+  # contrato SIN exclusiones: una huella del PIN distinta, una prueba omitida o un fallo hacen fallar este trabajo.
+  contrato-con-las-puntas:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: dass-666/cauce-network-engine
+          ref: main
+          path: ne-main
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: dass-666/Cauce-monitor-engine
+          ref: master
+          path: monitor-master
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -r requirements-dev.txt
+      # test_integracion_contrato abre el laboratorio con Chromium: sin él las pruebas dan error (no es incompatibilidad)
+      - run: python -m playwright install --with-deps chromium
+      - name: Contrato Forms ↔ NE main ↔ Monitor master (0 omitidas exigido)
+        env:
+          MONITOR_REPO: ${{ github.workspace }}/monitor-master
+          CAUCE_NE_REPO: ${{ github.workspace }}/ne-main
+          CAUCE_MONITOR_REPO: ${{ github.workspace }}/monitor-master
+        run: |
+          python -m pytest -q -rs tests/test_red_ne_rc3.py tests/test_red_ne_e10.py tests/test_red_cliente_pin.py \
+            tests/test_compat_monitor.py tests/test_integracion_contrato.py --junitxml=contrato.xml
+          python - <<'PY'
+          import xml.etree.ElementTree as ET
+          r = ET.parse("contrato.xml").getroot()
+          s = r if r.tag == "testsuite" else r.find("testsuite")
+          n, om = int(s.get("tests")), int(s.get("skipped"))
+          print(f"pruebas de contrato: {n}, omitidas: {om}")
+          assert n > 0 and om == 0, "una prueba de contrato omitida no cuenta como compatible"
+          PY
 
   # Instalador y analizador .bat en Windows SIN el lanzador «py» (como en equipos con Python solo como «python»)
   windows-bat:

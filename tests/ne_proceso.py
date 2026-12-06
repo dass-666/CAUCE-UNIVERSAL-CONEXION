@@ -27,8 +27,11 @@ NE_REPO = os.environ.get("CAUCE_NE_REPO", "")
 NE_E10_REPO = os.environ.get("CAUCE_NE_E10_REPO", "")
 E10 = "4f223a7d366a362fbdd64db4ae9a94bf2b63e414"
 RC3 = "f93dd58eeddc1cc3032711bb0b6e378708063d41"
+# E30: contrato VIGENTE = Network Engine main e0ddbbb (combinación de referencia). RC3 y E10 quedan como historial: sus
+# commits son antecesores de este y sus pruebas de comportamiento siguen corriendo contra el motor vigente.
+VIGENTE = "e0ddbbb6d848888b481ed72896448bb8c885d075"
 necesita_ne = pytest.mark.skipif(not (NE_REPO and Path(NE_REPO, "cauce", "sessions.py").exists()),
-                                 reason="CAUCE_NE_REPO no apunta a una copia de Network Engine RC3")
+                                 reason="CAUCE_NE_REPO no apunta a una copia de Network Engine")
 _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
@@ -38,11 +41,23 @@ def puerto_libre() -> int:
         return s.getsockname()[1]
 
 
-def commit_ne() -> str:
+def commit_ne(repo: Optional[str] = None) -> str:
     try:
-        return subprocess.run(["git", "-C", NE_REPO, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        return subprocess.run(["git", "-C", repo or NE_REPO, "rev-parse", "HEAD"], capture_output=True,
+                              text=True).stdout.strip()
     except OSError:
         return ""
+
+
+def desciende_de(commit: str, repo: Optional[str] = None) -> bool:
+    """¿El Network Engine de ``repo`` es ``commit`` o uno posterior? (git merge-base --is-ancestor). Si no se puede
+    saber (sin historia git), devuelve False: la prueba que lo use falla en vez de suponer."""
+    try:
+        r = subprocess.run(["git", "-C", repo or NE_REPO, "merge-base", "--is-ancestor", commit, "HEAD"],
+                           capture_output=True, text=True)
+        return r.returncode == 0
+    except OSError:
+        return False
 
 
 class MotorNE:
