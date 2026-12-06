@@ -79,6 +79,8 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m pip install -r requirements-dev.txt
+      # test_integracion_contrato abre el laboratorio con Chromium: sin él las pruebas dan error (no es incompatibilidad)
+      - run: python -m playwright install --with-deps chromium
       - name: Contrato Forms ↔ NE main ↔ Monitor master (0 omitidas exigido)
         env:
           MONITOR_REPO: ${{ github.workspace }}/monitor-master
