@@ -1,6 +1,7 @@
-"""Bloque F/G · compatibilidad con el código REAL de Cauce Monitor 7b92446 (lectura de red y centro de revisiones).
+"""Bloque F/G · compatibilidad con el código REAL de Cauce Monitor (lectura de red y centro de revisiones).
 
-Network Engine RC3 real (modo simulado) + Forms nativo + el código de Monitor ``monitoreo/red_lectura`` ejecutado en un
+Nació contra Monitor 7b92446 y NE RC3. Desde E30 corre con la combinación del manifiesto de distribución (Monitor y NE
+del contrato vigente). Network Engine real (modo simulado) + Forms nativo + el código de Monitor ``monitoreo/red_lectura`` ejecutado en un
 proceso aparte con sus variables oficiales. Cada lectura de Monitor es un proceso nuevo: equivale a «Monitor
 reiniciado». No se arranca la aplicación web completa de Monitor (inicio de sesión, base de datos): solo el servicio que
 alimenta su página de red y su centro de revisiones. Se omite si no se indican CAUCE_NE_REPO y CAUCE_MONITOR_REPO.
@@ -23,7 +24,7 @@ from test_red_ne_rc3 import fase, forms
 MONITOR_REPO = os.environ.get("CAUCE_MONITOR_REPO", "")
 pytestmark = [necesita_ne, pytest.mark.skipif(
     not (MONITOR_REPO and Path(MONITOR_REPO, "monitoreo", "red_lectura", "servicio.py").is_file()),
-    reason="CAUCE_MONITOR_REPO no indicado (clon de Cauce Monitor 7b92446)")]
+    reason="CAUCE_MONITOR_REPO no indicado (clon de Cauce Monitor)")]
 DRIVER = str(Path(__file__).with_name("monitor_lectura.py"))
 
 
@@ -111,6 +112,12 @@ def test_centro_de_revisiones_de_monitor_y_marca_de_forms_sin_sesion(ne, monitor
     assert esperar(lambda: (d2.latir(obligatorio=True) or True) and ne.sesion(d2.c.session_id)["operation"] == "idle", 10)
     # Revisión local del operador (orden de Forms) + resolución en el motor: todo queda limpio en los tres
     reg.revisar(op["id"], "Comprobado en el portal de laboratorio", op["id"])
+    # E10+ (contrato vigente): el motor no deja cerrar la marca mientras el puesto declare local_review «pending».
+    # Antes de que Forms lata con la revisión hecha, resolver da 409; después, el operador la cierra.
+    r = ne.resolver(d2.c.session_id, esperado=409)
+    assert r["error"]["details"]["condition"] == "owner_local_review_pending"
+    assert esperar(lambda: (d2.latir(obligatorio=True) or True)
+                   and ne.sesion(d2.c.session_id).get("local_review") == "none", 10)
     ne.resolver(d2.c.session_id)
     assert esperar(lambda: (d2.latir(obligatorio=True) or True) and not d2.estado()["requiere_persona"], 10)
     time.sleep(2.5)

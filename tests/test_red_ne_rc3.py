@@ -1,6 +1,9 @@
-"""Bloques B, D y F · Forms contra Network Engine RC3 REAL (proceso aparte, red SIMULADA del motor).
+"""Bloques B, D y F · Forms contra Network Engine REAL del contrato vigente (proceso aparte, red SIMULADA del motor).
 
-Necesita ``CAUCE_NE_REPO`` (copia de solo lectura de RC3). En CI se fija el commit f93dd58.
+Nacieron contra RC3 (f93dd58). Desde E30 corren contra el contrato VIGENTE (``ne_proceso.VIGENTE``, main e0ddbbb) o uno
+posterior: ``CAUCE_NE_REPO`` debe apuntar a esa copia de solo lectura. Las cuatro diferencias de comportamiento respecto
+de RC3 (``local_review`` en el latido, revocación que cierra la sesión, 409 owner_local_review_pending) se comprueban
+aquí de forma explícita, no se omiten.
 Lo que NO prueba: Windows físico, DPAPI real (aquí el archivo es 0600 sin cifrar), redes reales ni Monitor.
 """
 from __future__ import annotations
@@ -17,7 +20,7 @@ from cauce_form_connector.red import diagnostico as D
 from cauce_form_connector.red.cliente_ne import CauceSessionClient, read_secret
 from cauce_form_connector.red.diagnostico import DiagnosticoRed
 from cauce_form_connector.red.identidad import Puesto
-from ne_proceso import MotorNE, commit_ne, esperar, necesita_ne
+from ne_proceso import VIGENTE, MotorNE, desciende_de, esperar, necesita_ne
 
 pytestmark = necesita_ne
 
@@ -60,9 +63,8 @@ def fase(d, f, limite=30):
     return esperar(lambda: (d.latir(obligatorio=True) or True) and d.estado()["fase"] == f, limite, 0.6)
 
 
-def test_version_de_network_engine_es_rc3():
-    c = commit_ne()
-    assert c in ("", "f93dd58eeddc1cc3032711bb0b6e378708063d41") or c.startswith("f93dd58"), c
+def test_version_de_network_engine_es_la_vigente_o_posterior():
+    assert desciende_de(VIGENTE), f"CAUCE_NE_REPO no contiene {VIGENTE} (contrato vigente)"
 
 
 def test_01_funcionamiento_normal_y_lista_blanca(ne, tmp_path):
@@ -77,11 +79,15 @@ def test_01_funcionamiento_normal_y_lista_blanca(ne, tmp_path):
     assert d.operacion_fin(resultado_seguro=True) is True
     v = ne.sesion(d.c.session_id)
     assert v["operation"] == "idle" and v["requires_human"] is False
+    # E10+: el motor anuncia local_review en la vista de la sesión y Forms lo declara en cada latido (solo none/pending)
+    assert d.e10 is True
     permitidos = {"register": {"label", "connection_id", "authorized_by_user", "heartbeat_timeout_s"},
-                  "heartbeat": {"status", "error_code", "operation"}}
+                  "heartbeat": {"status", "error_code", "operation", "local_review"}}
     for _m, path, body in d.c.enviados:
         if body:
             assert set(body) <= permitidos["heartbeat" if path.endswith("/heartbeat") else "register"], body
+            if path.endswith("/heartbeat"):
+                assert body.get("local_review", "none") in ("none", "pending"), body
     # identidad estable y sin datos personales
     assert v["label"].startswith("forms-") and v["registered_by"] == "forms-puesto-1"
 
@@ -191,9 +197,14 @@ def test_07_credencial_revocada_durante_la_operacion_no_borra_alertas(ne, tmp_pa
     assert e["marca_por_entregar"] is True            # Forms sabe que el motor no recibió el «error»
     assert d.latir() is False                         # detenido: no insiste con una credencial rota
     assert reg.get(op["id"])["estado"] == INCIERTA    # la alerta local sigue (y sobrevive a reinicios)
-    # En el motor: la sesión queda sin latidos con la operación en curso → pide revisión humana por sí sola
-    assert esperar(lambda: ne.sesion(sid).get("requires_human") is True, 20)
-    assert ne.sesion(sid)["human_reason"] == "operation_interrupted"
+    # En el motor (E10+, 5bdf369): revocar la credencial CIERRA su sesión; como había una operación en curso, la marca
+    # NO se pierde: queda pendiente (pm_) con su motivo, para el siguiente registro con esa etiqueta.
+    st, v = ne.llamar("GET", f"/sessions/{sid}")
+    assert st == 404 and v["error"]["code"] == "unknown_session", (st, v)
+    st, pend = ne.llamar("GET", "/sessions/pending")
+    assert st == 200, pend
+    marcas = [p for p in pend["pending"] if p["session_id"] == sid]
+    assert len(marcas) == 1 and marcas[0]["reason"] == "credential_revoked_during_operation", pend
 
 
 def test_08_09_perdida_y_recuperacion_no_desbloquean_lo_incierto(ne, tmp_path):
@@ -229,16 +240,16 @@ def test_operador_resuelve_en_ne_y_forms_lo_ve_en_la_misma_sesion(ne, tmp_path):
     assert esperar(lambda: (d.latir(obligatorio=True) or True) and d.estado()["requiere_persona"], 10)
     assert reg.get(op["id"])["marca_ne"] == d.c.session_id
     assert esperar(lambda: (d.latir(obligatorio=True) or True) and ne.sesion(d.c.session_id)["operation"] == "idle", 10)
-    ne.resolver(d.c.session_id)                        # el OPERADOR, con su credencial administrativa
-    assert esperar(lambda: (d.latir(obligatorio=True) or True) and reg.get(op["id"]).get("revision_red"), 10)
-    # A1 (E10): la resolución de red solo se ANOTA. La operación sigue incierta y bloqueando, y Forms vuelve a
-    # entregar la marca al motor: la alerta no desaparece hasta la revisión en el puesto.
+    # E10+ (S2): mientras el puesto declara local_review «pending», el OPERADOR de red no puede cerrar la marca:
+    # 409 condition_persists / owner_local_review_pending. (Con RC3 se aceptaba y Forms solo lo anotaba: A1.)
+    assert d.e10 is True and d.local_review_enviado == "pending"
+    r = ne.resolver(d.c.session_id, esperado=409)
+    assert r["error"]["details"]["condition"] == "owner_local_review_pending"
     o = reg.get(op["id"])
-    assert o["estado"] == INCIERTA and o["revision_red"]["por"] == "operador_network_engine"
+    assert o["estado"] == INCIERTA and not o.get("revision_red")       # nada cambió en el puesto
     with pytest.raises(OperacionBloqueada):
         reg.comprobar("h_r")
-    assert esperar(lambda: (d.latir(obligatorio=True) or True) and ne.sesion(d.c.session_id)["requires_human"], 10)
-    assert d.e10 is False and all("local_review" not in (b or {}) for _, _, b in d.c.enviados)   # RC3: no se envía
+    assert ne.sesion(d.c.session_id)["requires_human"]
     reg.revisar(op["id"], "comprobado en el portal: no llegó", op["id"], resultado="no_recibido")
     assert esperar(lambda: (d.latir(obligatorio=True) or True) and ne.sesion(d.c.session_id)["operation"] == "idle", 10)
     ne.resolver(d.c.session_id)

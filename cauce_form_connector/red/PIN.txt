@@ -1,16 +1,27 @@
 origen: https://github.com/dass-666/cauce-network-engine
-rama: claude/e8b-preparacion-fisica (PR #15, candidata RC3)
-commit: f93dd58eeddc1cc3032711bb0b6e378708063d41
-sha256 cauce/client.py: c6f3d3d5bf230a0e746be0dd670020a98c555fd6fc918a878feaefcf992c0207
+contrato vigente (E30): rama main, combinación de referencia de la distribución (scripts/distribucion/manifiesto.json de NE)
+commit: e0ddbbb6d848888b481ed72896448bb8c885d075
+archivos del contrato sin cambios desde: 263a728f79333b218f6aca5ff014b00cb1314d7e (E21)
+sha256 cauce/client.py: 6fd8a3fb5180cb009dc30dc1261b8307bf4881ac5e7da3dedadb597607c23f4c
 sha256 cauce/secrets_store.py: 422e5b7ef950b24f4504781478a2c3c55b66dfe5b5ff1a6cb1a1ca773d934a0f
 sha256 cauce/session_consumer.py: 64511d9de6214553bdda9706467696704c01012939596ba3165685c1ca1ad0e8
-sha256 cauce/sessions.py: a39df770462fde0ca2707d50aaaa634892955672bc8b5879db3e5bbfa2c25ac1
-sha256 docs/CONTRATO_SESIONES_FORMS.md: c3f17c6e920835b34b4cbfa34fba7d5f64a9c8f449299123be0b65bb4a59bd5d
-uso: cliente_ne.py es una COPIA REDUCIDA de client.py (CauceAPIError, _call, CauceSessionClient) y de la lectura de
-     secrets_store.py. diagnostico.py implementa el contrato de sesiones siguiendo session_consumer.py de RC3 (no RC2).
-e10 (opcional, laboratorio): rama claude/e10-forms-nativo (PR #16), commit 4f223a7d366a362fbdd64db4ae9a94bf2b63e414
-e10-sha256 cauce/client.py: 66b1dc71e1bf542cfacbcd33a08a81c2e9c21af0075384708f8235a5ca2bc7e4
-e10-sha256 cauce/sessions.py: 03b446f278464c18adb8470774c93a9adc15a2a98f54b8b53e90f04212d84082
-e10-sha256 docs/CONTRATO_SESIONES_FORMS.md: 28d90bc4bd19b210c7855ae3eb3742b5d337ef8ee8a665b0ea86bbf0aba77750
-e10-uso: heartbeat(local_review) y reviews() se copiaron de client.py E10. Forms solo envía local_review si el motor lo
-     anuncia en la vista de la sesión (RC3 rechaza campos desconocidos con 400); reviews() solo añade información.
+sha256 cauce/sessions.py: b31651c4a28b35a9be14cd46763e954780e68f10ea99d4a8779cb97cb2e3a8af
+sha256 docs/CONTRATO_SESIONES_FORMS.md: 28d90bc4bd19b210c7855ae3eb3742b5d337ef8ee8a665b0ea86bbf0aba77750
+uso: cliente_ne.py es una COPIA REDUCIDA de client.py (CauceAPIError, _call, CauceSessionClient con heartbeat(local_review)
+     y reviews()) y de la lectura de secrets_store.py. diagnostico.py sigue session_consumer.py.
+revisión semántica E30 (frente a E10 4f223a7, que es antecesor de este commit; todo ADITIVO, nada que Forms deba copiar):
+     - client.py: CauceReadClient gana continuity() y remote_nodes(); nueva CauceIssuerClient (solo Monitor, ámbito
+       issuer). CauceSessionClient sin cambios: los cuerpos de register y heartbeat son los mismos.
+     - sessions.py: la vista de la sesión gana «continuity» (E17, lo mide el motor; Forms lo ignora) y el historial de
+       cerradas lo quita. Revocar una credencial CIERRA su sesión (E10, 5bdf369): una operación en curso pasa a
+       credential_revoked_during_operation y la marca queda en /sessions/pending para el siguiente registro.
+     - resolve: con local_review «pending» responde 409 condition_persists / owner_local_review_pending (E10 S2). Forms
+       declara local_review porque la vista lo anuncia; la revisión del operador de red nunca cierra una incierta.
+     - api.py: rutas nuevas de continuidad, nodos remotos, gestión e issued-sessions, todas administrativas o issuer;
+       ninguna está en la copia (test_la_copia_no_tiene_rutas_administrativas).
+     - CONTRATO_SESIONES_FORMS.md y secrets_store.py: iguales a E10.
+historial (NO se comprueba; sus pruebas de comportamiento corren ahora contra el motor vigente):
+     RC3 f93dd58eeddc1cc3032711bb0b6e378708063d41 (client.py c6f3d3d5…, sessions.py a39df770…)
+     E10 4f223a7d366a362fbdd64db4ae9a94bf2b63e414 (client.py 66b1dc71…, sessions.py 03b446f2…)
+cómo actualizar: si una prueba de huella falla, revisar el diff del archivo en NE, copiar a cliente_ne.py lo que
+     afecte a CauceSessionClient, documentar aquí la diferencia semántica y SOLO entonces cambiar commit y huellas.

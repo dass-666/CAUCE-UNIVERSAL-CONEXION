@@ -1,7 +1,8 @@
-"""Forms contra Network Engine E10 REAL (PR #16, commit 4f223a7, laboratorio): ``local_review`` y revisiones.
+"""Forms contra el contrato E10 de Network Engine (``local_review`` y revisiones), con un motor REAL.
 
-Necesita ``CAUCE_NE_E10_REPO`` (copia de solo lectura de Network Engine en 4f223a7). Red SIMULADA del motor y datos
-ficticios. Lo que NO prueba: Windows físico ni redes reales.
+Nacieron contra E10 (PR #16, 4f223a7). Desde E30 corren contra el motor de ``CAUCE_NE_E10_REPO`` o, si no se indica,
+el de ``CAUCE_NE_REPO`` (contrato vigente, que contiene E10). Las huellas se comprueban en test_red_cliente_pin.py.
+Red SIMULADA del motor y datos ficticios. Lo que NO prueba: Windows físico ni redes reales.
 """
 from __future__ import annotations
 
@@ -13,11 +14,12 @@ from pathlib import Path
 import pytest
 
 from cauce_form_connector.operaciones import INCIERTA, OperacionBloqueada, RegistroOperaciones
-from ne_proceso import E10, NE_E10_REPO, MotorNE, esperar
+from ne_proceso import E10, NE_E10_REPO as _NE_E10, NE_REPO, MotorNE, desciende_de, esperar
 from test_red_ne_rc3 import forms
 
+NE_E10_REPO = _NE_E10 or NE_REPO
 pytestmark = pytest.mark.skipif(not (NE_E10_REPO and Path(NE_E10_REPO, "cauce", "sessions.py").exists()),
-                                reason="CAUCE_NE_E10_REPO no apunta a una copia de Network Engine E10")
+                                reason="ni CAUCE_NE_E10_REPO ni CAUCE_NE_REPO apuntan a una copia de Network Engine")
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -44,17 +46,15 @@ def _incierta(ne, tmp_path):
     return reg, d, op
 
 
-def test_version_de_network_engine_es_e10():
-    import subprocess
-    c = subprocess.run(["git", "-C", NE_E10_REPO, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
-    assert c == E10
+def test_version_de_network_engine_contiene_e10():
+    assert desciende_de(E10, NE_E10_REPO), f"{NE_E10_REPO} no contiene E10 ({E10})"
 
 
 def test_pin_e10_coincide_con_el_motor():
+    """Las capacidades E10 que Forms copió siguen en el motor (las huellas completas: test_red_cliente_pin.py)."""
     pin = (ROOT / "cauce_form_connector" / "red" / "PIN.txt").read_text("utf-8")
-    pares = re.findall(r"^e10-sha256 (\S+): ([0-9a-f]{64})$", pin, re.M)
-    assert len(pares) == 3
-    for ruta, sha in pares:
+    for ruta in ("cauce/client.py", "cauce/sessions.py", "docs/CONTRATO_SESIONES_FORMS.md"):
+        sha = re.search(rf"^sha256 {re.escape(ruta)}: ([0-9a-f]{{64}})$", pin, re.M).group(1)
         real = hashlib.sha256((Path(NE_E10_REPO) / ruta).read_bytes().replace(b"\r\n", b"\n")).hexdigest()
         assert real == sha, ruta
     orig = (Path(NE_E10_REPO) / "cauce" / "client.py").read_text("utf-8")

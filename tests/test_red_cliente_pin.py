@@ -1,4 +1,4 @@
-"""El cliente copiado sigue fijado a Network Engine RC3 (y la copia no ganó capacidades administrativas)."""
+"""El cliente copiado sigue fijado al contrato VIGENTE de Network Engine (y la copia no ganó capacidades administrativas)."""
 from __future__ import annotations
 
 import hashlib
@@ -7,15 +7,23 @@ from pathlib import Path
 
 import pytest
 
-from ne_proceso import NE_REPO
+from ne_proceso import NE_REPO, VIGENTE, desciende_de
 
 ROOT = Path(__file__).resolve().parents[1]
 PIN = (ROOT / "cauce_form_connector" / "red" / "PIN.txt").read_text("utf-8")
 CLIENTE = (ROOT / "cauce_form_connector" / "red" / "cliente_ne.py").read_text("utf-8")
 
 
-def test_pin_declara_rc3():
-    assert "commit: f93dd58eeddc1cc3032711bb0b6e378708063d41" in PIN
+def test_pin_declara_el_contrato_vigente():
+    assert f"commit: {VIGENTE}" in PIN
+    # cinco archivos con huella; RC3 y E10 solo como historial (sin líneas «sha256» que se comprueben)
+    assert len(re.findall(r"^sha256 \S+: [0-9a-f]{64}$", PIN, re.M)) == 5
+    assert not re.search(r"^(e10-)?sha256 .*(c6f3d3d5bf23|66b1dc71e1bf)", PIN, re.M)
+
+
+@pytest.mark.skipif(not NE_REPO, reason="CAUCE_NE_REPO no definido")
+def test_el_motor_es_el_vigente_o_posterior():
+    assert desciende_de(VIGENTE), f"{NE_REPO} no contiene {VIGENTE}: Forms se probaría contra un motor anterior"
 
 
 @pytest.mark.skipif(not NE_REPO, reason="CAUCE_NE_REPO no definido")
